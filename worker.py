@@ -125,15 +125,13 @@ def score_for_color(info, color):
 
 
 def classify_move(ply, loss, tactical):
-    """Consistent move labels based only on Stockfish's centipawn loss."""
-    # Stockfish does not provide Chess.com-style Brilliant labels. Keep this
-    # classification transparent and avoid inventing a brilliant tag.
+    """Stockfish-only quality labels with a distinct, colorful icon vocabulary."""
     if loss <= 0.03 and tactical:
-        return "Отличный", "★", "excellent"
+        return "Отличный", "!!", "excellent"
     if loss <= 0.05:
-        return "Отличный", "★", "excellent"
+        return "Лучший ход", "★", "best"
     if loss <= 0.15:
-        return "Хороший", "✓", "good"
+        return "Хороший", "!", "good"
     if loss <= 0.30:
         return "Неточность", "?!", "inaccuracy"
     if loss <= 0.60:
@@ -262,7 +260,7 @@ def choose_moments(game, engine, player_color=chess.WHITE):
         label, symbol, quality = classify_move(ply, loss, tactical)
         chess_brilliant = chess.pgn.NAG_BRILLIANT_MOVE in node.nags or "!!" in node.comment
         if chess_brilliant:
-            label, symbol, quality = "Блестящий (PGN)", "◆", "brilliant"
+            label, symbol, quality = "Блестящий (PGN)", "!!", "brilliant"
         records.append({
             "ply": ply, "move_number": (ply + 1) // 2, "san": san,
             "side": "White" if mover == chess.WHITE else "Black",
@@ -323,13 +321,14 @@ def font(size, bold=False):
     return ImageFont.truetype(path,size)
 
 QUALITY_STYLES = {
-    "brilliant": ("#b8f4ff", "#123a4a", "◆"),
-    "theory": ("#c8b7ff", "#302653", "▤"),
-    "excellent": ("#a7f36b", "#263d1d", "★"),
-    "good": ("#8bd5ff", "#19384b", "✓"),
-    "inaccuracy": ("#ffd36e", "#4b3717", "?!"),
-    "mistake": ("#ffad72", "#4b281b", "?"),
-    "blunder": ("#ff7b83", "#4b1f28", "‼"),
+    "brilliant": ("#ffffff", "#13a6d8", "!!"),
+    "theory": ("#ffffff", "#8267d8", "▤"),
+    "best": ("#ffffff", "#22a65a", "★"),
+    "excellent": ("#ffffff", "#22a65a", "!!"),
+    "good": ("#ffffff", "#3297dc", "!"),
+    "inaccuracy": ("#30220a", "#f2c230", "?!"),
+    "mistake": ("#ffffff", "#ed8b32", "?"),
+    "blunder": ("#ffffff", "#d94a55", "??"),
 }
 
 
@@ -376,26 +375,28 @@ def board_frame(fen, move_uci, ply, total, san, quality, episode, episode_total,
     target_center = (int((target_file + 0.5) * 90), int((7 - target_rank + 0.5) * 90))
 
     if key_move:
-        # Softly tint both move squares, then pulse a halo around the destination.
+        # Highlight the move with a calm teal/gold path and a soft destination halo.
         tint = Image.new("RGBA", (720, 720), (0, 0, 0, 0))
         td = ImageDraw.Draw(tint)
         td.rectangle((source_file * 90, (7-source_rank) * 90,
                       (source_file+1) * 90, (8-source_rank) * 90),
-                     fill=(255, 215, 75, int(38 + 32 * effect_strength)))
+                     fill=(56, 189, 248, int(34 + 34 * effect_strength)))
         td.rectangle((target_file * 90, (7-target_rank) * 90,
                       (target_file+1) * 90, (8-target_rank) * 90),
-                     fill=(255, 76, 91, int(70 + 75 * effect_strength)))
+                     fill=(35, 205, 132, int(65 + 80 * effect_strength)))
         canvas = Image.alpha_composite(canvas, tint)
 
         glow = Image.new("RGBA", (720, 720), (0, 0, 0, 0))
         gd = ImageDraw.Draw(glow)
-        radius = int(27 + 16 * effect_strength)
-        alpha = int(90 + 110 * effect_strength)
         cx, cy = target_center
+        radius = int(30 + 13 * effect_strength)
+        alpha = int(95 + 105 * effect_strength)
+        gd.line((source_center, target_center), fill=(71, 220, 190, int(100 + 100 * effect_strength)),
+                width=int(5 + 5 * effect_strength))
         for ring in range(3):
-            rr = radius + ring * 13
+            rr = radius + ring * 14
             gd.ellipse((cx-rr, cy-rr, cx+rr, cy+rr),
-                       outline=(255, 74, 88, max(22, alpha - ring*32)),
+                       outline=(66, 220, 178, max(24, alpha - ring*30)),
                        width=max(2, int(3 * effect_strength)))
         canvas = Image.alpha_composite(canvas, glow)
 
@@ -446,7 +447,7 @@ def render_video(game, moments, records, workdir, job_id):
     if not moments:
         raise ValueError("Не удалось найти главный момент для создания видео.")
 
-    # Exactly one climax: the model chooses one move, then the edit tells its story.
+    # One climax only. The opening is a quick lead-in, not a recap of the whole game.
     hero = moments[0]
     hero_ply = hero["ply"]
     record_by_ply = {r["ply"]: r for r in records}
@@ -460,8 +461,10 @@ def render_video(game, moments, records, workdir, job_id):
             frame.save(os.path.join(frame_dir, f"{idx:05d}.png"))
             idx += 1
 
-    # ACT 1 — rapid recap of the complete game, one quick beat per move.
-    for ply, (board_after, move, san) in enumerate(snapshots, start=1):
+    # Fast-forward only the moves before the contextual sequence.
+    focus_start = max(1, hero_ply - 12)
+    for ply in range(1, focus_start):
+        board_after, move, san = snapshots[ply - 1]
         record = record_by_ply[ply]
         save_frame(board_frame(
             board_after.fen(), move.uci(), ply, total, san,
@@ -469,8 +472,7 @@ def render_video(game, moments, records, workdir, job_id):
             1, 1, False
         ))
 
-    # ACT 2 — replay the build-up around the climax more slowly.
-    focus_start = max(1, hero_ply - 12)
+    # Slow contextual build-up, decisive move, then a short look at the aftermath.
     focus_end = min(total, hero_ply + 4)
     for ply in range(focus_start, focus_end + 1):
         board_after, move, san = snapshots[ply - 1]
@@ -478,20 +480,19 @@ def render_video(game, moments, records, workdir, job_id):
         is_hero = ply == hero_ply
         quality = (record["classification"], record["symbol"], record["quality"])
         if is_hero:
-            # Cinematic reveal: settle, pulse, then hold on the decisive move.
-            for strength, repeats in [(0.25, 2), (0.55, 2), (0.9, 3), (1.0, 4), (0.7, 2)]:
+            # Distinctive reveal: colored move arrow, destination glow and a restrained pulse.
+            for strength, repeats in [(0.2, 2), (0.45, 2), (0.75, 3), (1.0, 5), (0.65, 3)]:
                 save_frame(board_frame(
                     board_after.fen(), move.uci(), ply, total, san, quality,
                     1, 1, True, strength
                 ), repeats=repeats)
         else:
-            for strength in (0.0, 0.25):
-                save_frame(board_frame(
-                    board_after.fen(), move.uci(), ply, total, san, quality,
-                    1, 1, False, strength
-                ), repeats=2)
+            save_frame(board_frame(
+                board_after.fen(), move.uci(), ply, total, san, quality,
+                1, 1, False
+            ), repeats=3)
 
-    # Finish with a clean hold on the final position.
+    # Finish on the final position, without camera movement or shake.
     if snapshots:
         final_board, final_move, final_san = snapshots[-1]
         final_record = record_by_ply[len(snapshots)]
@@ -504,11 +505,11 @@ def render_video(game, moments, records, workdir, job_id):
     output = os.path.join(workdir, "highlight.mp4")
     subprocess.run([
         "ffmpeg", "-y", "-framerate", "6", "-i", os.path.join(frame_dir, "%05d.png"),
-        "-vf", "zoompan=z='min(zoom+0.0018,1.065)':x='iw/2-(iw/zoom/2)+sin(on/31)*13':y='ih/2-(ih/zoom/2)+cos(on/47)*11':d=5:s=720x720:fps=30,format=yuv420p",
+        "-vf", "fps=30,format=yuv420p",
         "-c:v", "libx264", "-preset", "veryfast", "-crf", "21",
         "-movflags", "+faststart", output
     ], check=True, capture_output=True)
-    log.info("Rendered full-game rapid recap plus cinematic focus on move %s (%s)", hero_ply, hero["san"])
+    log.info("Rendered fast pre-context lead-in plus smooth cinematic focus on move %s (%s)", hero_ply, hero["san"])
     return output
 
 def upload_video(path, key):
