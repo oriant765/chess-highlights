@@ -83,3 +83,25 @@
   .collection-heading{gap:10px}
   .collection-heading h2,.panel-heading h2{font-size:19px}
 }
+
+/* Карточки проектов и живой статус обработки */
+.projects-list{display:grid;gap:12px;margin-top:22px}
+.project-card{min-width:0;padding:17px 18px;border:1px solid var(--line-strong);border-radius:11px;background:var(--surface-2)}
+.project-card-top{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
+.project-card-title{display:flex;align-items:center;flex-wrap:wrap;gap:9px;min-width:0}
+.project-card-title h3{margin:0;color:var(--text);font:700 14px Manrope,sans-serif;overflow-wrap:anywhere}
+.project-card time{flex:none;color:var(--subtle);font-size:10px}
+.project-status{padding:5px 8px;border-radius:20px;font-size:10px;font-weight:700;background:var(--accent-soft);color:var(--accent)}
+.project-status.queued{background:#e8a43a20;color:#b87913}
+.project-status.processing{background:var(--accent-soft);color:var(--accent)}
+.project-status.completed{background:#1b9a5920;color:#23834d}
+.project-status.failed{background:#d94c4c18;color:#c64b4b}
+.project-stage{margin-top:16px;color:var(--text);font-size:12px}
+.progress-track{height:7px;margin-top:10px;overflow:hidden;border-radius:10px;background:var(--line-strong)}
+.progress-fill{height:100%;border-radius:10px;background:var(--accent);transition:width .35s ease}
+.progress-caption{display:flex;justify-content:space-between;margin-top:7px;color:var(--subtle);font-size:10px}
+.project-error{margin-top:13px;padding:10px 12px;border:1px solid #d94c4c35;border-radius:8px;background:#d94c4c0d;color:#c64b4b;font-size:11px;line-height:1.55;overflow-wrap:anywhere}
+.project-stage a{margin-left:7px;color:var(--accent);font-weight:700;text-decoration:none}
+.project-stage a:hover{text-decoration:underline}
+.project-id{margin-top:12px;color:var(--subtle);font:10px ui-monospace,SFMono-Regular,Consolas,monospace;overflow-wrap:anywhere}
+@media(max-width:520px){.project-card{padding:14px}.project-card-top{flex-direction:column;gap:8px}.project-card time{font-size:9px}.project-card-title h3{font-size:13px}}
