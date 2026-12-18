@@ -118,14 +118,14 @@ def eval_cp(engine, board):
     score=info["score"].white()
     return max(-1000,min(1000,score.score(mate_score=1000)))/100.0
 
-def classify_move(ply, before, after, move, board_before, board_after):
-    """Approximate human-friendly move category from Stockfish evaluation swing."""
+def classify_move(ply, before, after, best_eval, move, best_move, board_before, board_after):
+    """Classify a move by centipawn loss against Stockfish's best continuation."""
     mover_is_white = board_before.turn == chess.WHITE
     improvement = (after - before) if mover_is_white else (before - after)
-    loss = max(0.0, -improvement)
+    loss = max(0.0, (best_eval - after) if mover_is_white else (after - best_eval))
     tactical = board_after.is_check() or board_before.is_capture(move) or move.promotion is not None
 
-    if improvement >= 1.5 and tactical and loss <= 0.10:
+    if tactical and loss <= 0.08 and improvement >= 0.7:
         return "Блестящий", "◆", "brilliant", improvement, loss
     # Opening theory is an engine-based approximation, not a named opening-book lookup.
     if ply <= 16 and loss <= 0.10:
@@ -143,15 +143,19 @@ def classify_move(ply, before, after, move, board_before, board_after):
 
 def choose_moments(game, engine):
     board = game.board()
+    info = engine.analyse(board, chess.engine.Limit(time=0.12))
+    before = max(-1000, min(1000, info["score"].white().score(mate_score=1000))) / 100.0
     records = []
-    before = eval_cp(engine, board)
     for ply, move in enumerate(game.mainline_moves(), start=1):
         board_before = board.copy()
         san = board.san(move)
+        best_move = info["pv"][0] if info.get("pv") else None
+        best_eval = before
         board.push(move)
-        after = eval_cp(engine, board)
+        info = engine.analyse(board, chess.engine.Limit(time=0.12))
+        after = max(-1000, min(1000, info["score"].white().score(mate_score=1000))) / 100.0
         label, symbol, quality, improvement, loss = classify_move(
-            ply, before, after, move, board_before, board
+            ply, before, after, best_eval, move, best_move, board_before, board
         )
         records.append({
             "ply": ply, "san": san, "before": before, "after": after,
@@ -178,12 +182,12 @@ def choose_moments(game, engine):
         if not candidates and records:
             candidates = sorted(records, key=lambda r: r["improvement"], reverse=True)[:1]
 
-    # Avoid selecting several adjacent moves as separate highlights.
     selected = []
     for item in sorted(candidates, key=lambda r: r["improvement"], reverse=True):
         if all(abs(item["ply"] - other["ply"]) > 5 for other in selected):
             selected.append(item)
     return sorted(selected, key=lambda r: r["ply"]), records
+
 
 def font(size, bold=False):
     path="/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
