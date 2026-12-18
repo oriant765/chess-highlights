@@ -273,7 +273,7 @@ def render_video(game, moments, records, workdir, job_id):
     for start, end, moment in intervals:
         if merged and start <= merged[-1][1] + 1:
             merged[-1][1] = max(merged[-1][1], end)
-            merged[-1][2].append(moment)
+            merged[-1][2].extend(moment)
         else:
             merged.append([start, end, [moment]])
 
