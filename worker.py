@@ -388,8 +388,6 @@ def render_video(game, moments, records, workdir, job_id):
             idx += 1
 
     for episode_no, (start, end, episode_moments) in enumerate(merged, start=1):
-        key = max(episode_moments, key=lambda r: r["improvement"])
-        headline = "БЛЕСТЯЩИЙ ХОД" if key["quality"] == "brilliant" else "ЛУЧШИЙ МОМЕНТ"
         key_plies = {item["ply"] for item in episode_moments}
         for ply in range(start, end + 1):
             board_after, move, san = snapshots[ply - 1]
@@ -397,8 +395,9 @@ def render_video(game, moments, records, workdir, job_id):
             key_move = ply in key_plies
             quality = (record["classification"], record["symbol"], record["quality"])
             if key_move:
-                # Sequential pulse states animate the halo while the position stays still.
-                for strength in (0.35, 0.75, 1.0, 0.55):
+                # Different highlight rhythms keep the montage from feeling repetitive.
+                strengths = (0.45, 0.9) if episode_no % 3 == 1 else ((0.75,) if episode_no % 3 == 2 else (0.35, 1.0, 0.55))
+                for strength in strengths:
                     save_frame(board_frame(
                         board_after.fen(), move.uci(), ply, total, san, quality,
                         episode_no, episode_total, True, strength
