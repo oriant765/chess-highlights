@@ -118,27 +118,27 @@ def eval_cp(engine, board):
     score=info["score"].white()
     return max(-1000,min(1000,score.score(mate_score=1000)))/100.0
 
-def classify_move(ply, before, after, best_eval, move, best_move, board_before, board_after):
-    """Classify a move by centipawn loss against Stockfish's best continuation."""
-    mover_is_white = board_before.turn == chess.WHITE
-    improvement = (after - before) if mover_is_white else (before - after)
-    loss = max(0.0, (best_eval - after) if mover_is_white else (after - best_eval))
-    tactical = board_after.is_check() or board_before.is_capture(move) or move.promotion is not None
+def score_for_color(info, color):
+    """Return Stockfish's centipawn score from the requested side's perspective."""
+    score = info["score"].pov(color).score(mate_score=100000)
+    return max(-1000, min(1000, score)) / 100.0
 
-    if tactical and loss <= 0.08 and improvement >= 0.7:
-        return "Блестящий", "◆", "brilliant", improvement, loss
-    # Opening theory is an engine-based approximation, not a named opening-book lookup.
-    if ply <= 16 and loss <= 0.10:
-        return "Теория", "T", "theory", improvement, loss
-    if loss <= 0.10:
-        return "Отличный", "★", "excellent", improvement, loss
-    if loss <= 0.25:
-        return "Хороший", "✓", "good", improvement, loss
-    if loss <= 0.50:
-        return "Неточность", "?!", "inaccuracy", improvement, loss
-    if loss <= 1.00:
-        return "Ошибка", "?", "mistake", improvement, loss
-    return "Грубая ошибка", "??", "blunder", improvement, loss
+
+def classify_move(ply, loss, tactical):
+    """Consistent move labels based only on Stockfish's centipawn loss."""
+    # Stockfish does not provide Chess.com-style Brilliant labels. Keep this
+    # classification transparent and avoid inventing a brilliant tag.
+    if loss <= 0.03 and tactical:
+        return "Отличный", "★", "excellent"
+    if loss <= 0.05:
+        return "Отличный", "★", "excellent"
+    if loss <= 0.15:
+        return "Хороший", "✓", "good"
+    if loss <= 0.30:
+        return "Неточность", "?!", "inaccuracy"
+    if loss <= 0.60:
+        return "Ошибка", "?", "mistake"
+    return "Грубая ошибка", "??", "blunder"
 
 
 def choose_player_color(game, github_login=None):
@@ -188,49 +188,67 @@ def apimira_rank_candidates(candidates):
 
 def choose_moments(game, engine, player_color=chess.WHITE):
     board = game.board()
-    info = engine.analyse(board, chess.engine.Limit(time=0.18))
-    before = max(-1000, min(1000, info["score"].white().score(mate_score=1000))) / 100.0
     records = []
+
     for ply, node in enumerate(game.mainline(), start=1):
         move = node.move
+        mover = board.turn
         board_before = board.copy()
         san = board.san(move)
-        best_move = info["pv"][0] if info.get("pv") else None
+
+        # Analyse the position before the move. The PV and score therefore
+        # describe the best continuation from exactly the position in which
+        # the player made their move.
+        before_info = engine.analyse(board_before, chess.engine.Limit(depth=14))
+        best_move = before_info.get("pv", [None])[0]
+        best_eval = score_for_color(before_info, mover)
+
         board.push(move)
-        info = engine.analyse(board, chess.engine.Limit(time=0.18))
-        after = max(-1000, min(1000, info["score"].white().score(mate_score=1000))) / 100.0
-        label, symbol, quality, improvement, loss = classify_move(
-            ply, before, after, before, move, best_move, board_before, board
-        )
+        after_info = engine.analyse(board, chess.engine.Limit(depth=14))
+        played_eval = score_for_color(after_info, mover)
+
+        loss = max(0.0, best_eval - played_eval)
+        improvement = played_eval - best_eval
+        tactical = board.is_check() or board_before.is_capture(move) or move.promotion is not None
+        label, symbol, quality = classify_move(ply, loss, tactical)
         chess_brilliant = chess.pgn.NAG_BRILLIANT_MOVE in node.nags or "!!" in node.comment
         if chess_brilliant:
-            label, symbol, quality = "Блестящий", "◆", "brilliant"
+            # Preserve explicit PGN annotations, but never infer them from
+            # opening moves or from a model's ranking.
+            label, symbol, quality = "Блестящий (PGN)", "◆", "brilliant"
+
         records.append({
-            "ply": ply, "san": san, "before": before, "after": after,
-            "swing": abs(after - before), "improvement": improvement,
+            "ply": ply, "san": san, "before": best_eval, "after": played_eval,
+            "swing": abs(played_eval - best_eval), "improvement": improvement,
             "loss": loss, "classification": label, "symbol": symbol,
             "quality": quality, "fen": board.fen(), "move": move.uci(),
             "is_check": board.is_check(), "is_capture": board_before.is_capture(move),
-            "player_move": board_before.turn == player_color, "is_brilliant": chess_brilliant,
+            "player_move": mover == player_color, "is_brilliant": chess_brilliant,
             "is_best_move": move == best_move,
         })
-        before = after
+
     player_records = [r for r in records if r["player_move"]]
-    candidates = [r for r in player_records if r["quality"] == "brilliant" or r["is_best_move"]
-        or (r["loss"] <= 0.22 and (r["is_check"] or r["is_capture"] or r["improvement"] >= 0.15))
-        or (r["loss"] <= 0.12 and r["improvement"] >= 0.05)]
-    candidates.extend(r for r in player_records if r["is_brilliant"] and r not in candidates)
-    if len(candidates) < 3:
-        for item in sorted(player_records, key=lambda r: (r["loss"], -r["improvement"])):
-            if item not in candidates: candidates.append(item)
-            if len(candidates) >= 3: break
-    candidates = sorted(candidates, key=lambda r: (r["is_brilliant"], r["quality"] == "brilliant",
-        r["improvement"] - r["loss"]), reverse=True)
-    candidates = apimira_rank_candidates(candidates)[:8]
+    # Do not highlight routine opening development or every engine top choice.
+    # Select only genuinely precise tactical/forcing moments and explicit PGN
+    # brilliant annotations. ApiMira is intentionally excluded from selection.
+    candidates = [
+        r for r in player_records
+        if r["is_brilliant"] or (
+            r["loss"] <= 0.05 and (
+                r["is_check"] or r["is_capture"] or r["improvement"] >= 0.25
+            )
+        )
+    ]
+
+    # Keep every explicitly annotated brilliant move; space out other moments
+    # to avoid turning one sequence into many nearly identical highlights.
     selected = []
-    for item in candidates:
+    for item in sorted(candidates, key=lambda r: (r["is_brilliant"], -r["improvement"], -r["ply"]), reverse=True):
         if item["is_brilliant"] or all(abs(item["ply"] - other["ply"]) > 3 for other in selected):
             selected.append(item)
+
+    log.info("Stockfish analysed %d plies; selected %d player highlights (side=%s)",
+             len(records), len(selected), "White" if player_color == chess.WHITE else "Black")
     return sorted(selected, key=lambda r: r["ply"]), records
 
 
