@@ -1,15 +1,19 @@
 "use client";
-import { useMemo, useRef, useState } from "react";
-import { ArrowUpRight, Check, FileText, Link2, LoaderCircle, Play, Sparkles, Upload, X } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { ArrowUpRight, Check, FileText, Link2, LoaderCircle, Moon, Play, Sparkles, Sun, Upload, X } from "lucide-react";
 type Source = "chesscom" | "pgn";
+type Theme = "dark" | "light";
 export default function Home() {
  const [source,setSource]=useState<Source>("chesscom"),[url,setUrl]=useState(""),[pgn,setPgn]=useState(""),[fileName,setFileName]=useState(""),[busy,setBusy]=useState(false),[notice,setNotice]=useState(""),[jobId,setJobId]=useState("");
+ const [theme,setTheme]=useState<Theme>("dark");
  const fileRef=useRef<HTMLInputElement>(null);
+ useEffect(()=>{try{const saved=localStorage.getItem("oriant-twitch-theme");if(saved==="light"||saved==="dark")setTheme(saved);}catch{}},[]);
+ useEffect(()=>{document.documentElement.dataset.theme=theme;document.body.dataset.theme=theme;try{localStorage.setItem("oriant-twitch-theme",theme);}catch{}},[theme]);
  const valid=useMemo(()=>source==="chesscom"?/^https?:\/\/(www\.)?chess\.com\/(game|analysis)\//i.test(url.trim()):pgn.trim().length>40&&/\b1\./.test(pgn),[source,url,pgn]);
  async function loadFile(file?:File){if(!file)return;const ext=file.name.toLowerCase().split(".").pop();if(!["pgn","txt"].includes(ext||"")){setNotice("Поддерживаются файлы PGN и TXT.");return;}if(file.size>2*1024*1024){setNotice("Файл слишком большой. Максимум — 2 МБ.");return;}setPgn(await file.text());setFileName(file.name);setSource("pgn");setNotice("");}
  async function submit(){if(!valid||busy)return;setBusy(true);setNotice("");setJobId("");try{const r=await fetch("/api/jobs",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(source==="chesscom"?{sourceType:"chesscom",sourceUrl:url.trim()}:{sourceType:"pgn",pgnText:pgn.trim()})});const d=await r.json();if(!r.ok)throw new Error(d.error||"Не удалось создать задачу");setJobId(d.id);setNotice("Партия добавлена в очередь обработки.");}catch(e){setNotice(e instanceof Error?e.message:"Произошла ошибка");}finally{setBusy(false);}}
  return <main className="shell">
-  <nav className="topbar"><a className="brand" href="#"><span className="brand-mark">♞</span><span>chess<span className="brand-muted">highlights</span></span></a><div className="nav-right"><span className="status-dot"/>Бета-версия<a className="github-link" href="https://github.com/oriant765/chess-highlights" target="_blank" rel="noreferrer">GitHub <ArrowUpRight size={14}/></a></div></nav>
+  <nav className="topbar"><a className="brand" href="#"><span className="brand-mark">♞</span><span>chess<span className="brand-muted">highlights</span></span></a><div className="nav-right"><button type="button" className="theme-toggle" onClick={()=>setTheme(current=>current==="dark"?"light":"dark")} aria-label={theme==="dark"?"Включить светлую тему":"Включить тёмную тему"} title={theme==="dark"?"Светлая тема":"Тёмная тема"}>{theme==="dark"?<Sun size={17}/>:<Moon size={17}/>}</button><span className="status-dot"/>Бета-версия<a className="github-link" href="https://github.com/oriant765/chess-highlights" target="_blank" rel="noreferrer">GitHub <ArrowUpRight size={14}/></a></div></nav>
   <section className="hero"><div className="eyebrow"><Sparkles size={14}/> CHESS VIDEO STUDIO</div><h1>Твои лучшие ходы.<br/><span>В одном хайлайте.</span></h1><p className="hero-copy">Превращай шахматные партии в короткие видео с ключевыми моментами, красивой доской и акцентом на решающих ходах.</p></section>
   <section className="workspace"><div className="panel-heading"><div><div className="step-label">ШАГ 01</div><h2>Добавь партию</h2></div><div className="secure-label"><span className="secure-dot"/>Публичные партии и PGN</div></div>
    <div className="tabs"><button className={source==="chesscom"?"tab active":"tab"} onClick={()=>{setSource("chesscom");setNotice("");}}><Link2 size={16}/>Ссылка Chess.com</button><button className={source==="pgn"?"tab active":"tab"} onClick={()=>{setSource("pgn");setNotice("");}}><FileText size={16}/>PGN / файл</button></div>
