@@ -2,10 +2,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowUpRight, Check, FileText, Link2, LoaderCircle, Moon, Play, Sparkles, Sun, Upload, X, FolderKanban, Crown } from "lucide-react";
 type Source = "chesscom" | "pgn";
-type Theme = "dark" | "light";\ntype PageTab = "source" | "moves" | "projects";
+type Theme = "dark" | "light";
+type PageTab = "source" | "moves" | "projects";
 export default function Home() {
  const [source,setSource]=useState<Source>("chesscom"),[url,setUrl]=useState(""),[pgn,setPgn]=useState(""),[fileName,setFileName]=useState(""),[busy,setBusy]=useState(false),[notice,setNotice]=useState(""),[jobId,setJobId]=useState("");
- const [theme,setTheme]=useState<Theme>("dark");\n const [activeTab,setActiveTab]=useState<PageTab>("source");
+ const [theme,setTheme]=useState<Theme>("dark");
+ const [activeTab,setActiveTab]=useState<PageTab>("source");
  const fileRef=useRef<HTMLInputElement>(null);
  useEffect(()=>{try{const saved=localStorage.getItem("oriant-twitch-theme");if(saved==="light"||saved==="dark")setTheme(saved);}catch{}},[]);
  useEffect(()=>{document.documentElement.dataset.theme=theme;document.body.dataset.theme=theme;try{localStorage.setItem("oriant-twitch-theme",theme);}catch{}},[theme]);
@@ -22,8 +24,8 @@ export default function Home() {
    <div className="panel-footer"><div className="privacy-note">Партия используется только для создания хайлайта</div><button className="create-btn" disabled={!valid||busy} onClick={submit}>{busy?<><LoaderCircle className="spin" size={17}/>Добавляем...</>:<>Создать хайлайт <ArrowUpRight size={17}/></>}</button></div>
    {notice&&<div className={jobId?"notice success":"notice"}>{notice}{jobId&&<span className="job-id"> ID: {jobId}</span>}</div>}
   </section>
-  <section className="content-section collection-section" id="best-moves"><div className="collection-heading"><div><div className="step-label">02 / ИЗ ПАРТИЙ</div><h2>Лучшие ходы</h2><p>Тактические находки и ключевые моменты твоих партий.</p></div><div className="collection-icon"><Crown size={21}/></div></div><div className="empty-collection"><div className="empty-symbol"><Sparkles size={21}/></div><div><h3>Здесь будут лучшие моменты</h3><p>После обработки партии найденные красивые ходы и тактические эпизоды появятся в этом разделе.</p></div></div></section>
-  <section className="content-section collection-section" id="projects"><div className="collection-heading"><div><div className="step-label">03 / ТВОЯ БИБЛИОТЕКА</div><h2>Готовые проекты</h2><p>Все созданные шахматные видео — в одном месте.</p></div><div className="collection-icon"><FolderKanban size={21}/></div></div><div className="empty-collection"><div className="empty-symbol"><Play size={21}/></div><div><h3>Пока нет готовых проектов</h3><p>Создай первый хайлайт — готовое видео будет отображаться здесь.</p></div></div></section>
+  {activeTab==="moves"&&<section className="content-section collection-section tab-panel" id="best-moves" role="tabpanel"><div className="collection-heading"><div><div className="step-label">02 / ИЗ ПАРТИЙ</div><h2>Лучшие ходы</h2><p>Тактические находки и ключевые моменты твоих партий.</p></div><div className="collection-icon"><Crown size={21}/></div></div><div className="empty-collection"><div className="empty-symbol"><Sparkles size={21}/></div><div><h3>Здесь будут лучшие моменты</h3><p>После обработки партии найденные красивые ходы и тактические эпизоды появятся в этом разделе.</p></div></div></section>}
+  {activeTab==="projects"&&<section className="content-section collection-section tab-panel" id="projects" role="tabpanel"><div className="collection-heading"><div><div className="step-label">03 / ТВОЯ БИБЛИОТЕКА</div><h2>Готовые проекты</h2><p>Все созданные шахматные видео — в одном месте.</p></div><div className="collection-icon"><FolderKanban size={21}/></div></div><div className="empty-collection"><div className="empty-symbol"><Play size={21}/></div><div><h3>Пока нет готовых проектов</h3><p>Создай первый хайлайт — готовое видео будет отображаться здесь.</p></div></div></section>}
   <footer><span>© 2026 Chess Highlights</span><span>Сделано для любителей шахмат</span></footer>
  </main>;
 }
