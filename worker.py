@@ -408,6 +408,16 @@ def render_video(game, moments, records, workdir, job_id):
                     episode_no, episode_total, False
                 ))
 
+    # End on the final position of the actual game, not on a text card.
+    if snapshots:
+        final_board, final_move, final_san = snapshots[-1]
+        final_record = record_by_ply[len(snapshots)]
+        save_frame(board_frame(
+            final_board.fen(), final_move.uci(), len(snapshots), total, final_san,
+            (final_record["classification"], final_record["symbol"], final_record["quality"]),
+            episode_total, episode_total, False
+        ), repeats=3)
+
     output = os.path.join(workdir, "highlight.mp4")
     subprocess.run([
         "ffmpeg", "-y", "-framerate", "2", "-i", os.path.join(frame_dir, "%05d.png"),
