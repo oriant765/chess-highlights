@@ -124,12 +124,12 @@ def score_for_color(info, color):
     return max(-1000, min(1000, score)) / 100.0
 
 
-def classify_move(ply, loss, tactical):
-    """Stockfish-only quality labels with a distinct, colorful icon vocabulary."""
-    if loss <= 0.03 and tactical:
-        return "Отличный", "!", "excellent"
-    if loss <= 0.05:
+def classify_move(loss, is_best_move=False):
+    """Classify a move from same-side, post-move Stockfish evaluations."""
+    if is_best_move:
         return "Лучший ход", "!!", "best"
+    if loss <= 0.05:
+        return "Отличный", "!", "excellent"
     if loss <= 0.15:
         return "Хороший", "★", "good"
     if loss <= 0.30:
@@ -248,16 +248,25 @@ def choose_moments(game, engine, player_color=chess.WHITE):
         material_before = material_balance(board_before, mover)
         before_info = engine.analyse(board_before, chess.engine.Limit(depth=14))
         best_move = before_info.get("pv", [None])[0]
-        best_eval = score_for_color(before_info, mover)
         best_san = board_before.san(best_move) if best_move else ""
+
+        # Compare two resulting positions from the mover's perspective:
+        # Stockfish's top move versus the move that was actually played.
+        best_after_eval = -1000.0
+        if best_move is not None:
+            best_board = board_before.copy()
+            best_board.push(best_move)
+            best_after_info = engine.analyse(best_board, chess.engine.Limit(depth=14))
+            best_after_eval = score_for_color(best_after_info, mover)
+
         board.push(move)
         after_info = engine.analyse(board, chess.engine.Limit(depth=14))
         played_eval = score_for_color(after_info, mover)
         material_after = material_balance(board, mover)
-        loss = max(0.0, best_eval - played_eval)
-        improvement = played_eval - best_eval
-        tactical = board.is_check() or board_before.is_capture(move) or move.promotion is not None
-        label, symbol, quality = classify_move(ply, loss, tactical)
+        loss = max(0.0, best_after_eval - played_eval) if best_move is not None else 0.0
+        improvement = played_eval - best_after_eval
+        is_best_move = move == best_move
+        label, symbol, quality = classify_move(loss, is_best_move)
         chess_brilliant = chess.pgn.NAG_BRILLIANT_MOVE in node.nags or "!!" in node.comment
         if chess_brilliant:
             label, symbol, quality = "Блестящий (PGN)", "!!", "brilliant"
@@ -273,7 +282,7 @@ def choose_moments(game, engine, player_color=chess.WHITE):
             "promotion": move.promotion is not None,
             "material_before": material_before, "material_after": material_after,
             "player_move": mover == player_color, "is_brilliant": chess_brilliant,
-            "is_best_move": move == best_move,
+            "is_best_move": is_best_move,
         })
 
     for i, record in enumerate(records):
