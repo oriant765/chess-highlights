@@ -127,11 +127,11 @@ def score_for_color(info, color):
 def classify_move(ply, loss, tactical):
     """Stockfish-only quality labels with a distinct, colorful icon vocabulary."""
     if loss <= 0.03 and tactical:
-        return "Отличный", "!!", "excellent"
+        return "Отличный", "!", "excellent"
     if loss <= 0.05:
-        return "Лучший ход", "★", "best"
+        return "Лучший ход", "!!", "best"
     if loss <= 0.15:
-        return "Хороший", "!", "good"
+        return "Хороший", "★", "good"
     if loss <= 0.30:
         return "Неточность", "?!", "inaccuracy"
     if loss <= 0.60:
@@ -323,9 +323,9 @@ def font(size, bold=False):
 QUALITY_STYLES = {
     "brilliant": ("#ffffff", "#13a6d8", "!!"),
     "theory": ("#ffffff", "#8267d8", "▤"),
-    "best": ("#ffffff", "#22a65a", "★"),
-    "excellent": ("#ffffff", "#22a65a", "!!"),
-    "good": ("#ffffff", "#3297dc", "!"),
+    "best": ("#ffffff", "#22a65a", "!!"),
+    "excellent": ("#ffffff", "#22a65a", "!"),
+    "good": ("#ffffff", "#3297dc", "★"),
     "inaccuracy": ("#30220a", "#f2c230", "?!"),
     "mistake": ("#ffffff", "#ed8b32", "?"),
     "blunder": ("#ffffff", "#d94a55", "??"),
