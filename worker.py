@@ -95,7 +95,7 @@ def fetch_chesscom(url):
             decoded=json.loads('"' + raw + '" ')
             if decoded and "1." in decoded: return decoded
         except Exception: pass
-    candidates=re.findall(r'data-pgn=["\\']([^"\\']+)["\\']',html)
+    candidates=re.findall(r"""data-pgn=["']([^"']+)["']""",html)
     for raw in candidates:
         decoded=htmlmod.unescape(raw)
         if "1." in decoded: return decoded
