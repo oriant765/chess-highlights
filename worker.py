@@ -101,7 +101,7 @@ def upload_video(path, key):
     required=["HF_S3_ACCESS_KEY","HF_S3_SECRET_KEY"]
     missing=[k for k in required if not os.getenv(k)]
     if missing: raise RuntimeError("Не настроены переменные Hugging Face S3: "+", ".join(missing))
-    client=boto3.client("s3",endpoint_url="https://oriant765001.s3.hf.co",aws_access_key_id=os.environ["HF_S3_ACCESS_KEY"],aws_secret_access_key=os.environ["HF_S3_SECRET_KEY"],region_name="us-east-1",config=Config(s3={"addressing_style":"path"},request_checksum_calculation="when_required",response_checksum_validation="when_required"))
+    client=boto3.client("s3",endpoint_url="https://oriant765001.s3.hf.co",aws_access_key_id=os.environ["HF_S3_ACCESS_KEY"],aws_secret_access_key=os.environ["HF_S3_SECRET_KEY"],region_name="us-east-1",config=Config(s3={"addressing_style":"path"}))
     client.upload_file(path,"chess-highlights",key,ExtraArgs={"ContentType":"video/mp4"})
     return client.generate_presigned_url("get_object",Params={"Bucket":"chess-highlights","Key":key},ExpiresIn=604800)
 
