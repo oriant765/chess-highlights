@@ -124,9 +124,9 @@ def score_for_color(info, color):
     return max(-1000, min(1000, score)) / 100.0
 
 
-def classify_move(loss, is_best_move=False):
-    """Classify a move from same-side, post-move Stockfish evaluations."""
-    if is_best_move:
+def classify_move(loss, is_brilliant=False):
+    """Classify a move by evaluation loss; reserve !! for exceptional tactics."""
+    if is_brilliant:
         return "Лучший ход", "!!", "best"
     if loss <= 0.05:
         return "Отличный", "!", "excellent"
@@ -186,6 +186,8 @@ def apimira_select_moments(candidates, max_picks=1):
                 "played_position_eval_for_mover": round(r["after"], 2),
                 "best_move": r.get("best_san", ""),
                 "is_stockfish_top_choice": r["is_best_move"],
+                "future_material_gain": round(r.get("future_material_gain", 0.0), 1),
+                "is_tactical_best": r.get("is_tactical_best", False),
                 "check": r["is_check"], "capture": r["is_capture"],
                 "promotion": r.get("promotion", False),
                 "material_balance_before": r.get("material_before", 0),
@@ -267,8 +269,8 @@ def choose_moments(game, engine, player_color=chess.WHITE):
         loss = max(0.0, best_after_eval - played_eval) if best_move is not None else 0.0
         improvement = played_eval - best_after_eval
         is_best_move = move == best_move
-        label, symbol, quality = classify_move(loss, is_best_move)
         chess_brilliant = chess.pgn.NAG_BRILLIANT_MOVE in node.nags or "!!" in node.comment
+        label, symbol, quality = classify_move(loss, chess_brilliant)
         if chess_brilliant:
             label, symbol, quality = "Блестящий (PGN)", "!!", "brilliant"
         records.append({
@@ -285,6 +287,22 @@ def choose_moments(game, engine, player_color=chess.WHITE):
             "player_move": mover == player_color, "is_brilliant": chess_brilliant,
             "is_best_move": is_best_move,
         })
+
+    # Detect a tactical combination across the next two plies. This prevents
+    # every routine Stockfish top move from being mislabeled as !!, while
+    # recognizing the 12.Nd6+ deflection that wins the queen after ...cxd6 Bxb5.
+    for i, record in enumerate(records):
+        future_gain = 0.0
+        if i + 2 < len(records) and records[i + 2]["side"] == record["side"]:
+            future_gain = records[i + 2]["material_after"] - record["material_before"]
+        record["future_material_gain"] = future_gain
+        record["is_tactical_best"] = bool(
+            record["is_best_move"] and future_gain >= 3.0 and
+            (record["is_check"] or record["is_capture"] or record.get("promotion", False))
+        )
+        if record["is_tactical_best"] and not record["is_brilliant"]:
+            record["classification"], record["symbol"], record["quality"] = "Лучший ход", "!!", "best"
+            record["is_brilliant"] = True
 
     for i, record in enumerate(records):
         record["context_before"] = [
@@ -304,7 +322,16 @@ def choose_moments(game, engine, player_color=chess.WHITE):
         if r["is_brilliant"] or r["loss"] <= 0.35 or r["is_check"] or
            r["is_capture"] or r["is_best_move"]
     ]
-    selected = apimira_select_moments(candidates, max_picks=1) if candidates else None
+    # Prefer the start of a verified tactical combination over a generic
+    # contextual pick from the language model.
+    tactical_checks = [
+        r for r in candidates
+        if r.get("is_tactical_best") and r["is_check"] and r["future_material_gain"] >= 3.0
+    ]
+    if tactical_checks:
+        selected = [max(tactical_checks, key=lambda r: (r["future_material_gain"], -r["ply"]))]
+    else:
+        selected = apimira_select_moments(candidates, max_picks=1) if candidates else None
     if selected is None:
         fallback = [
             r for r in candidates
