@@ -18,22 +18,88 @@ def update_job(job_id, **fields):
     with db() as conn, conn.cursor() as cur:
         cur.execute(f"UPDATE chess_highlights.jobs SET {set_sql}, updated_at=now() WHERE id=%s", values+[job_id])
 
+def decode_chesscom_tcn(move_list):
+    """Decode Chess.com's two-character TCN moves into python-chess UCI moves."""
+    alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!?{~}(^)[_]@#$,./&-*++="
+    promotion_codes = {0: "q", 1: "n", 2: "r", 3: "b"}
+    if not move_list or len(move_list) % 2:
+        raise ValueError("Chess.com вернул неполный список ходов.")
+    moves = []
+    for offset in range(0, len(move_list), 2):
+        first, second = move_list[offset], move_list[offset + 1]
+        b, a = alphabet.find(first), alphabet.find(second)
+        if b < 0 or a < 0:
+            raise ValueError("Chess.com вернул неизвестный формат ходов (TCN).")
+        if b > 75:
+            raise ValueError("Эта партия использует нестандартные шахматные фигуры, пока они не поддерживаются.")
+        promotion = ""
+        if a > 63:
+            code = (a - 64) // 3
+            if code not in promotion_codes:
+                raise ValueError("Не удалось распознать превращение пешки в партии.")
+            promotion = promotion_codes[code]
+            a = b + (-8 if b < 16 else 8) + ((a - 1) % 3) - 1
+        from_square = chess.square(b % 8, b // 8)
+        to_square = chess.square(a % 8, a // 8)
+        moves.append(chess.Move(from_square, to_square, promotion=chess.Piece.from_symbol(promotion).piece_type if promotion else None))
+    return moves
+
+def callback_game_to_pgn(payload):
+    game_data = payload.get("game") or {}
+    move_list = game_data.get("moveList") or ""
+    if not move_list:
+        raise ValueError("Chess.com пока не предоставил ходы. Возможно, партия ещё идёт или недоступна.")
+    headers = game_data.get("pgnHeaders") or {}
+    initial_fen = (game_data.get("initialSetup") or "").strip()
+    board = chess.Board(initial_fen) if initial_fen else chess.Board()
+    game = chess.pgn.Game()
+    if initial_fen:
+        game.setup(board)
+    for key, value in headers.items():
+        if value is not None:
+            game.headers[str(key)] = str(value)
+    node = game
+    for move in decode_chesscom_tcn(move_list):
+        if move not in board.legal_moves:
+            raise ValueError("Список ходов Chess.com содержит ход, невозможный в текущей позиции.")
+        san = board.san(move)
+        board.push(move)
+        node = node.add_variation(move)
+    exporter = chess.pgn.StringExporter(headers=True, variations=False, comments=False)
+    return game.accept(exporter)
+
 def fetch_chesscom(url):
-    response=requests.get(url, headers={"User-Agent":"Mozilla/5.0 ChessHighlights/1.0"}, timeout=30)
+    import re, html as htmlmod, json
+    match = re.search(r"/(?:live/)?game/(\\d+)", url, re.I)
+    if match:
+        game_id = match.group(1)
+        callback_url = f"https://www.chess.com/callback/live/game/{game_id}"
+        try:
+            response = requests.get(callback_url, headers={
+                "User-Agent": "Mozilla/5.0 (compatible; ChessHighlights/1.0; +https://chess-highlights-oriant765.vercel.app)",
+                "Accept": "application/json, text/plain, */*",
+                "Referer": url,
+            }, timeout=30)
+            response.raise_for_status()
+            payload = response.json()
+            if payload.get("game"):
+                return callback_game_to_pgn(payload)
+        except Exception as exc:
+            log.warning("Chess.com callback/TCN retrieval failed for %s: %s", game_id, exc)
+    response=requests.get(url, headers={"User-Agent":"Mozilla/5.0 (compatible; ChessHighlights/1.0)"}, timeout=30)
     response.raise_for_status()
     html=response.text
-    import re, html as htmlmod, json
-    candidates=re.findall(r'"pgn"\s*:\s*"((?:\\\\.|[^"\\\\])*)"', html)
+    candidates=re.findall(r'"pgn"\\s*:\\s*"((?:\\\\.|[^"\\\\])*)"', html)
     for raw in candidates:
         try:
             decoded=json.loads('"' + raw + '" ')
             if decoded and "1." in decoded: return decoded
         except Exception: pass
-    candidates=re.findall(r'data-pgn=["\']([^"\']+)["\']',html)
+    candidates=re.findall(r'data-pgn=["\\']([^"\\']+)["\\']',html)
     for raw in candidates:
         decoded=htmlmod.unescape(raw)
         if "1." in decoded: return decoded
-    raise ValueError("Не удалось получить PGN с этой страницы Chess.com. Проверь, что партия публичная и завершённая.")
+    raise ValueError("Не удалось получить PGN с Chess.com. Проверь, что партия публичная и завершённая.")
 
 def read_game(job):
     if job["source_type"]=="pgn": pgn=job["pgn_text"]
