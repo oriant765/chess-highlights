@@ -225,7 +225,7 @@ def choose_moments(game, engine, player_color=chess.WHITE):
             if len(candidates) >= 3: break
     candidates = sorted(candidates, key=lambda r: (r["is_brilliant"], r["quality"] == "brilliant",
         r["improvement"] - r["loss"]), reverse=True)
-    candidates = apimira_rank_candidates(candidates)
+    candidates = apimira_rank_candidates(candidates)[:8]
     selected = []
     for item in candidates:
         if item["is_brilliant"] or all(abs(item["ply"] - other["ply"]) > 3 for other in selected):
