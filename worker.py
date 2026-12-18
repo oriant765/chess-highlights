@@ -122,7 +122,7 @@ def process(job):
 
 def claim_job():
     with db() as conn, conn.cursor() as cur:
-        cur.execute("SELECT * FROM chess_highlights.jobs WHERE status='queued' ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1")
+        cur.execute("SELECT * FROM chess_highlights.jobs WHERE status='queued' ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED")
         job=cur.fetchone()
         if not job: return None
         cur.execute("UPDATE chess_highlights.jobs SET status='processing',started_at=now(),updated_at=now() WHERE id=%s",(job["id"],))
