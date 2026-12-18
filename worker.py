@@ -153,103 +153,169 @@ def choose_player_color(game, github_login=None):
     return chess.WHITE if result != "0-1" else chess.BLACK
 
 
-def apimira_rank_candidates(candidates):
+def apimira_select_moments(candidates, max_picks=7):
+    """Choose contextual story moments from Stockfish-vetted player moves."""
     api_key = os.getenv("APIMIRA_API_KEY")
     if not api_key or len(candidates) < 2:
-        return candidates
+        log.warning("ApiMira selection skipped: missing key or too few candidates")
+        return None
     model = os.getenv("APIMIRA_MODEL", "openai/gpt-5.4-mini")
-    payload = {"model": model, "temperature": 0, "max_tokens": 300, "messages": [
-        {"role": "system", "content": "Rank ONLY supplied Stockfish candidate IDs by tactical and visual interest. Do not invent moves, explain strategy, or add comments. Return only a JSON array of integer IDs, best first."},
-        {"role": "user", "content": json.dumps([
-            {"id": i, "move": r["san"], "ply": r["ply"], "quality": r["classification"],
-             "loss": round(r["loss"], 2), "gain": round(r["improvement"], 2),
-             "capture": r["is_capture"], "check": r["is_check"]}
-            for i, r in enumerate(candidates)
-        ], ensure_ascii=False)}
-    ]}
+    system_prompt = """
+Ты — редактор шахматных хайлайтов. Выбери самые интересные моменты для короткого видео,
+учитывая контекст партии, а не только минимальную потерю оценки.
+- Выбирай ТОЛЬКО переданные integer ID. Не придумывай и не исправляй ходы.
+- Stockfish — единственный источник оценок и меток. Не меняй classification, loss или оценки.
+- Выбирай только ходы игрока из списка.
+- Не выбирай рутинные дебютные ходы только потому, что они точные.
+- Учитывай предыдущие и следующие ходы, FEN до/после, угрозы, тактику, взятия,
+  шахи, превращения, выигрыш материала, точную защиту под давлением, тихие сильные ходы,
+  перелом позиции и комбинации из нескольких ходов.
+- Если несколько ходов — один эпизод, выбери главный ход или максимум два.
+- Выбирай разнообразные моменты по всей партии: обычно 3–7, но меньше, если достойных нет.
+- Качество важнее количества. Не выдумывай варианты, которых нет в данных.
+- Не пиши объяснений. Верни строго JSON: {"selected_ids":[12,4,19]}.
+"""
+    user_payload = {
+        "max_picks": max_picks,
+        "candidates": [
+            {
+                "id": i, "move_number": r["move_number"], "move": r["san"],
+                "side": r["side"], "stockfish_label": r["classification"],
+                "stockfish_loss_pawns": round(r["loss"], 2),
+                "played_position_eval_for_mover": round(r["after"], 2),
+                "best_move": r.get("best_san", ""),
+                "is_stockfish_top_choice": r["is_best_move"],
+                "check": r["is_check"], "capture": r["is_capture"],
+                "promotion": r.get("promotion", False),
+                "material_balance_before": r.get("material_before", 0),
+                "material_balance_after": r.get("material_after", 0),
+                "previous_moves": r.get("context_before", []),
+                "following_moves": r.get("context_after", []),
+                "fen_before": r.get("fen_before", ""), "fen_after": r["fen"]
+            } for i, r in enumerate(candidates)
+        ]
+    }
     try:
-        response = requests.post("https://apimira.com/v1/chat/completions",
-            headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-            json=payload, timeout=45)
+        response = requests.post(
+            "https://apimira.com/v1/chat/completions",
+            headers={"Authorization": "Bearer " + api_key, "Content-Type": "application/json"},
+            json={"model": model, "temperature": 0, "max_tokens": 400,
+                  "messages": [{"role": "system", "content": system_prompt},
+                               {"role": "user", "content": json.dumps(user_payload, ensure_ascii=False)}]},
+            timeout=60
+        )
         response.raise_for_status()
         content = response.json()["choices"][0]["message"]["content"].strip()
-        match = __import__("re").search(r"\[[\s\d,]*\]", content)
-        if not match: return candidates
+        match = __import__("re").search(r"\{[\s\S]*\}", content)
+        if not match:
+            raise ValueError("ApiMira returned no JSON selection")
+        ids = json.loads(match.group(0)).get("selected_ids", [])
         by_id = {i: candidate for i, candidate in enumerate(candidates)}
-        ranked = [by_id[i] for i in json.loads(match.group(0)) if isinstance(i, int) and i in by_id]
-        ranked_ids = {id(item) for item in ranked}
-        ranked.extend(item for item in candidates if id(item) not in ranked_ids)
-        log.info("ApiMira ranked Stockfish candidates using %s", model)
-        return ranked
+        selected = []
+        for candidate_id in ids:
+            if isinstance(candidate_id, int) and candidate_id in by_id and by_id[candidate_id] not in selected:
+                selected.append(by_id[candidate_id])
+            if len(selected) >= max_picks:
+                break
+        if not selected:
+            raise ValueError("ApiMira returned an empty or invalid selection")
+        log.info("ApiMira selected %d contextual moments from %d candidates using %s",
+                 len(selected), len(candidates), model)
+        return selected
     except Exception as exc:
-        log.warning("ApiMira ranking unavailable; keeping Stockfish order: %s", exc)
-        return candidates
+        log.warning("ApiMira moment selection failed; Stockfish-only fallback: %s", exc)
+        return None
+
+
+def material_balance(board, color):
+    values = {chess.PAWN: 1, chess.KNIGHT: 3, chess.BISHOP: 3,
+              chess.ROOK: 5, chess.QUEEN: 9}
+    return sum(values.get(piece.piece_type, 0) * (1 if piece.color == color else -1)
+               for piece in board.piece_map().values())
 
 
 def choose_moments(game, engine, player_color=chess.WHITE):
     board = game.board()
     records = []
-
-    for ply, node in enumerate(game.mainline(), start=1):
+    nodes = list(game.mainline())
+    for ply, node in enumerate(nodes, start=1):
         move = node.move
         mover = board.turn
         board_before = board.copy()
+        fen_before = board_before.fen()
         san = board.san(move)
-
-        # Analyse the position before the move. The PV and score therefore
-        # describe the best continuation from exactly the position in which
-        # the player made their move.
+        material_before = material_balance(board_before, mover)
         before_info = engine.analyse(board_before, chess.engine.Limit(depth=14))
         best_move = before_info.get("pv", [None])[0]
         best_eval = score_for_color(before_info, mover)
-
+        best_san = board_before.san(best_move) if best_move else ""
         board.push(move)
         after_info = engine.analyse(board, chess.engine.Limit(depth=14))
         played_eval = score_for_color(after_info, mover)
-
+        material_after = material_balance(board, mover)
         loss = max(0.0, best_eval - played_eval)
         improvement = played_eval - best_eval
         tactical = board.is_check() or board_before.is_capture(move) or move.promotion is not None
         label, symbol, quality = classify_move(ply, loss, tactical)
         chess_brilliant = chess.pgn.NAG_BRILLIANT_MOVE in node.nags or "!!" in node.comment
         if chess_brilliant:
-            # Preserve explicit PGN annotations, but never infer them from
-            # opening moves or from a model's ranking.
             label, symbol, quality = "Блестящий (PGN)", "◆", "brilliant"
-
         records.append({
-            "ply": ply, "san": san, "before": best_eval, "after": played_eval,
+            "ply": ply, "move_number": (ply + 1) // 2, "san": san,
+            "side": "White" if mover == chess.WHITE else "Black",
+            "before": best_eval, "after": played_eval,
             "swing": abs(played_eval - best_eval), "improvement": improvement,
             "loss": loss, "classification": label, "symbol": symbol,
-            "quality": quality, "fen": board.fen(), "move": move.uci(),
+            "quality": quality, "fen": board.fen(), "fen_before": fen_before,
+            "move": move.uci(), "best_san": best_san,
             "is_check": board.is_check(), "is_capture": board_before.is_capture(move),
+            "promotion": move.promotion is not None,
+            "material_before": material_before, "material_after": material_after,
             "player_move": mover == player_color, "is_brilliant": chess_brilliant,
             "is_best_move": move == best_move,
         })
 
+    for i, record in enumerate(records):
+        record["context_before"] = [
+            "{}{}{}".format(records[j]["move_number"], ". " if records[j]["side"] == "White" else "... ",
+                            records[j]["san"])
+            for j in range(max(0, i - 6), i)
+        ]
+        record["context_after"] = [
+            "{}{}{}".format(records[j]["move_number"], ". " if records[j]["side"] == "White" else "... ",
+                            records[j]["san"])
+            for j in range(i + 1, min(len(records), i + 5))
+        ]
+
     player_records = [r for r in records if r["player_move"]]
-    # Do not highlight routine opening development or every engine top choice.
-    # Select only genuinely precise tactical/forcing moments and explicit PGN
-    # brilliant annotations. ApiMira is intentionally excluded from selection.
     candidates = [
         r for r in player_records
-        if r["is_brilliant"] or (
-            r["loss"] <= 0.03 and (
-                r["is_check"] or r["is_capture"] or r["is_best_move"] or r["ply"] > 16
-            )
-        )
+        if r["is_brilliant"] or r["loss"] <= 0.35 or r["is_check"] or
+           r["is_capture"] or r["is_best_move"]
     ]
+    selected = apimira_select_moments(candidates, max_picks=7) if candidates else None
+    if selected is None:
+        fallback = [
+            r for r in candidates
+            if r["is_brilliant"] or (
+                r["loss"] <= 0.03 and
+                (r["is_check"] or r["is_capture"] or r["is_best_move"] or r["ply"] > 16)
+            )
+        ]
+        selected = []
+        for item in sorted(fallback, key=lambda r: (r["is_brilliant"], r["is_best_move"], -r["loss"]), reverse=True):
+            if item["is_brilliant"] or all(abs(item["ply"] - other["ply"]) > 3 for other in selected):
+                selected.append(item)
+        selected = selected[:7]
 
-    # Keep every explicitly annotated brilliant move; space out other moments
-    # to avoid turning one sequence into many nearly identical highlights.
-    selected = []
-    for item in sorted(candidates, key=lambda r: (r["is_brilliant"], -r["improvement"], -r["ply"]), reverse=True):
-        if item["is_brilliant"] or all(abs(item["ply"] - other["ply"]) > 3 for other in selected):
-            selected.append(item)
-
-    log.info("Stockfish analysed %d plies; selected %d player highlights (side=%s)",
-             len(records), len(selected), "White" if player_color == chess.WHITE else "Black")
-    return sorted(selected, key=lambda r: r["ply"]), records
+    selected_ids = {id(x) for x in selected}
+    for item in player_records:
+        if item["is_brilliant"]:
+            selected_ids.add(id(item))
+    selected = [r for r in player_records if id(r) in selected_ids]
+    log.info("Stockfish analysed %d plies; selected %d contextual player moments",
+             len(records), len(selected))
+    return selected, records
 
 
 def font(size, bold=False):
@@ -415,7 +481,8 @@ def render_video(game, moments, records, workdir, job_id):
             quality = (record["classification"], record["symbol"], record["quality"])
             if key_move:
                 # Different highlight rhythms keep the montage from feeling repetitive.
-                strengths = (0.45, 0.9) if episode_no % 3 == 1 else ((0.75,) if episode_no % 3 == 2 else (0.35, 1.0, 0.55))
+                rhythms = ((0.35, 0.8, 1.0), (0.7, 1.0), (0.25, 0.6, 1.0, 0.55), (0.5, 1.0))
+                strengths = rhythms[(episode_no - 1) % len(rhythms)]
                 for strength in strengths:
                     save_frame(board_frame(
                         board_after.fen(), move.uci(), ply, total, san, quality,
@@ -439,8 +506,8 @@ def render_video(game, moments, records, workdir, job_id):
 
     output = os.path.join(workdir, "highlight.mp4")
     subprocess.run([
-        "ffmpeg", "-y", "-framerate", "2", "-i", os.path.join(frame_dir, "%05d.png"),
-        "-vf", "zoompan=z='min(zoom+0.0012,1.055)':x='iw/2-(iw/zoom/2)+sin(on/43)*10':y='ih/2-(ih/zoom/2)+cos(on/57)*8':d=15:s=720x720:fps=30,format=yuv420p",
+        "ffmpeg", "-y", "-framerate", "6", "-i", os.path.join(frame_dir, "%05d.png"),
+        "-vf", "zoompan=z='min(zoom+0.0018,1.065)':x='iw/2-(iw/zoom/2)+sin(on/31)*13':y='ih/2-(ih/zoom/2)+cos(on/47)*11':d=5:s=720x720:fps=30,format=yuv420p",
         "-c:v", "libx264", "-preset", "veryfast", "-crf", "21",
         "-movflags", "+faststart", output
     ], check=True, capture_output=True)
