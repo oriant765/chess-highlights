@@ -205,49 +205,103 @@ QUALITY_STYLES = {
 
 
 def title_frame(title, subtitle, number):
-    canvas = Image.new("RGB", (720, 1280), "#0b1018")
+    canvas = Image.new("RGB", (720, 720), "#10151d")
     draw = ImageDraw.Draw(canvas)
-    draw.rounded_rectangle((36, 44, 684, 1236), radius=34, fill="#111a26", outline="#293748", width=2)
-    draw.text((68, 105), "CHESS HIGHLIGHTS", font=font(23, True), fill="#a7f36b")
-    draw.rounded_rectangle((68, 250, 652, 310), radius=18, fill="#1d2b3a")
-    draw.text((92, 267), f"КЛЮЧЕВОЙ МОМЕНТ  {number}", font=font(20, True), fill="#c6d5e5")
-    draw.multiline_text((68, 405), title, font=font(46, True), fill="#f5f7fb", spacing=14)
-    draw.multiline_text((68, 590), subtitle, font=font(25), fill="#aebdce", spacing=12)
-    draw.line((68, 1000, 652, 1000), fill="#344457", width=2)
-    draw.text((68, 1040), "ЛУЧШИЕ ХОДЫ ПАРТИИ", font=font(20, True), fill="#a7f36b")
+    # A compact square title card that matches the full-board visual language.
+    for x in range(0, 720, 90):
+        for y in range(0, 720, 90):
+            fill = "#151d27" if (x // 90 + y // 90) % 2 == 0 else "#19232e"
+            draw.rectangle((x, y, x + 89, y + 89), fill=fill)
+    overlay = Image.new("RGBA", (720, 720), (7, 12, 19, 205))
+    canvas = Image.alpha_composite(canvas.convert("RGBA"), overlay).convert("RGB")
+    draw = ImageDraw.Draw(canvas)
+    draw.rounded_rectangle((54, 54, 666, 666), radius=34, fill="#111a26", outline="#34475b", width=2)
+    draw.text((92, 100), "CHESS HIGHLIGHTS", font=font(23, True), fill="#a7f36b")
+    draw.rounded_rectangle((92, 170, 628, 224), radius=17, fill="#1d2b3a")
+    draw.text((116, 185), f"КЛЮЧЕВОЙ МОМЕНТ  {number}", font=font(18, True), fill="#c6d5e5")
+    title_font = font(43, True)
+    draw.multiline_text((92, 285), title, font=title_font, fill="#f5f7fb", spacing=12)
+    draw.multiline_text((92, 405), subtitle, font=font(22), fill="#b9c7d6", spacing=12)
+    draw.line((92, 570, 628, 570), fill="#344457", width=2)
+    draw.text((92, 594), "ЛУЧШИЕ ХОДЫ ПАРТИИ", font=font(18, True), fill="#a7f36b")
     return canvas
 
 
-def board_frame(fen, move_uci, ply, total, san, quality, episode, episode_total, key_move):
+def board_frame(fen, move_uci, ply, total, san, quality, episode, episode_total, key_move, effect_strength=0.0):
     board = chess.Board(fen)
     move = chess.Move.from_uci(move_uci)
+    # The board is edge-to-edge and square, like the supplied reference clips.
     svg = chess.svg.board(
-        board, size=660, coordinates=True, lastmove=move,
+        board, size=720, coordinates=False, lastmove=move,
         colors={"square light": "#e9edf2", "square dark": "#687789",
-                "margin": "#111a26", "coord": "#d6dee8"}
+                "margin": "#10151d"}
     )
-    png = cairosvg.svg2png(bytestring=svg.encode(), output_width=660, output_height=660)
-    board_img = Image.open(io.BytesIO(png)).convert("RGB")
-    canvas = Image.new("RGB", (720, 1280), "#0b1018")
-    draw = ImageDraw.Draw(canvas)
-
-    draw.text((38, 42), "CHESS HIGHLIGHTS", font=font(20, True), fill="#a7f36b")
-    draw.text((38, 83), f"МОМЕНТ {episode}/{episode_total}", font=font(17, True), fill="#9eacbd")
-    draw.rounded_rectangle((36, 128, 684, 220), radius=20, fill="#172230", outline="#2d3c4d", width=2)
-    draw.text((60, 146), f"{ply}. {san}", font=font(31, True), fill="#f5f7fb")
-    draw.text((60, 188), "КЛЮЧЕВОЙ ХОД" if key_move else "ФРАГМЕНТ ПАРТИИ", font=font(15, True), fill="#a7f36b" if key_move else "#aebdce")
-
-    canvas.paste(board_img, (30, 260))
+    png = cairosvg.svg2png(bytestring=svg.encode(), output_width=720, output_height=720)
+    canvas = Image.open(io.BytesIO(png)).convert("RGBA")
 
     label, symbol, quality_name = quality
     fg, bg, icon = QUALITY_STYLES.get(quality_name, ("#dce5ef", "#263342", "•"))
-    draw.rounded_rectangle((38, 962, 682, 1045), radius=19, fill=bg, outline=fg, width=2)
-    draw.text((62, 981), f"{icon}  {label.upper()}", font=font(25, True), fill=fg)
-    draw.text((62, 1075), f"ХОД {ply}  ИЗ {total}", font=font(19, True), fill="#c8d3df")
-    draw.text((62, 1120), "Stockfish · оценка качества хода", font=font(16), fill="#8292a5")
-    draw.rounded_rectangle((38, 1180, 682, 1190), radius=5, fill="#263342")
-    draw.rounded_rectangle((38, 1180, 38 + int(644 * min(1, max(0, ply / max(1, total)))), 1190), radius=5, fill="#a7f36b")
-    return canvas
+    source_file, source_rank = chess.square_file(move.from_square), chess.square_rank(move.from_square)
+    target_file, target_rank = chess.square_file(move.to_square), chess.square_rank(move.to_square)
+    source_center = (int((source_file + 0.5) * 90), int((7 - source_rank + 0.5) * 90))
+    target_center = (int((target_file + 0.5) * 90), int((7 - target_rank + 0.5) * 90))
+
+    if key_move:
+        # Softly tint both move squares, then pulse a halo around the destination.
+        tint = Image.new("RGBA", (720, 720), (0, 0, 0, 0))
+        td = ImageDraw.Draw(tint)
+        td.rectangle((source_file * 90, (7-source_rank) * 90,
+                      (source_file+1) * 90, (8-source_rank) * 90),
+                     fill=(255, 215, 75, int(38 + 32 * effect_strength)))
+        td.rectangle((target_file * 90, (7-target_rank) * 90,
+                      (target_file+1) * 90, (8-target_rank) * 90),
+                     fill=(255, 76, 91, int(70 + 75 * effect_strength)))
+        canvas = Image.alpha_composite(canvas, tint)
+
+        glow = Image.new("RGBA", (720, 720), (0, 0, 0, 0))
+        gd = ImageDraw.Draw(glow)
+        radius = int(27 + 16 * effect_strength)
+        alpha = int(90 + 110 * effect_strength)
+        cx, cy = target_center
+        for ring in range(3):
+            rr = radius + ring * 13
+            gd.ellipse((cx-rr, cy-rr, cx+rr, cy+rr),
+                       outline=(255, 74, 88, max(22, alpha - ring*32)),
+                       width=max(2, int(3 * effect_strength)))
+        canvas = Image.alpha_composite(canvas, glow)
+
+    draw = ImageDraw.Draw(canvas)
+    # A compact evaluation marker sits beside the moved piece, not in a footer.
+    cx, cy = target_center
+    badge_x = min(690, max(30, cx + 28))
+    badge_y = min(690, max(30, cy - 29))
+    badge_radius = 25 if len(icon) <= 1 else 28
+    if key_move:
+        halo = int(7 + 7 * effect_strength)
+        draw.ellipse((badge_x-badge_radius-halo, badge_y-badge_radius-halo,
+                      badge_x+badge_radius+halo, badge_y+badge_radius+halo),
+                     fill=(255, 255, 255, int(30 + 45 * effect_strength)))
+    draw.ellipse((badge_x-badge_radius, badge_y-badge_radius,
+                  badge_x+badge_radius, badge_y+badge_radius),
+                 fill=bg, outline=fg, width=4 if key_move else 3)
+    badge_font = font(25 if len(icon) <= 1 else 18, True)
+    box = draw.textbbox((0, 0), icon, font=badge_font)
+    draw.text((badge_x-(box[2]-box[0])/2, badge_y-(box[3]-box[1])/2-2),
+              icon, font=badge_font, fill=fg)
+
+    if key_move and effect_strength > 0.25:
+        # A few restrained sparkles make the best move visually distinct.
+        for dx, dy, size in [(-48,-34,5),(47,-43,4),(-42,45,4),(43,42,5)]:
+            sx, sy = cx + dx, cy + dy
+            draw.line((sx-size, sy, sx+size, sy), fill="#fff1a8", width=2)
+            draw.line((sx, sy-size, sx, sy+size), fill="#fff1a8", width=2)
+
+    # Discreet top-left metadata; the chessboard remains the dominant image.
+    draw.rounded_rectangle((14, 14, 210, 54), radius=13, fill=(12, 18, 27, 205))
+    draw.text((27, 23), f"{ply}. {san}", font=font(18, True), fill="#ffffff")
+    draw.rounded_rectangle((530, 14, 706, 54), radius=13, fill=(12, 18, 27, 205))
+    draw.text((546, 24), f"{episode}/{episode_total}", font=font(16, True), fill="#dce5ef")
+    return canvas.convert("RGB")
 
 
 def render_video(game, moments, records, workdir, job_id):
@@ -283,10 +337,11 @@ def render_video(game, moments, records, workdir, job_id):
     idx = 0
     episode_total = len(merged)
 
-    def save_frame(frame):
+    def save_frame(frame, repeats=1):
         nonlocal idx
-        frame.save(os.path.join(frame_dir, f"{idx:05d}.png"))
-        idx += 1
+        for _ in range(repeats):
+            frame.save(os.path.join(frame_dir, f"{idx:05d}.png"))
+            idx += 1
 
     for episode_no, (start, end, episode_moments) in enumerate(merged, start=1):
         key = max(episode_moments, key=lambda r: r["improvement"])
@@ -295,27 +350,36 @@ def render_video(game, moments, records, workdir, job_id):
             headline,
             f"{key['ply']}. {key['san']}\n\nПять ходов подготовки,\nрешающий момент и продолжение.",
             episode_no
-        ))
+        ), repeats=5)
+        key_plies = {item["ply"] for item in episode_moments}
         for ply in range(start, end + 1):
             board_after, move, san = snapshots[ply - 1]
             record = record_by_ply[ply]
-            key_move = any(ply == item["ply"] for item in episode_moments)
+            key_move = ply in key_plies
             quality = (record["classification"], record["symbol"], record["quality"])
-            save_frame(board_frame(
-                board_after.fen(), move.uci(), ply, total, san, quality,
-                episode_no, episode_total, key_move
-            ))
+            if key_move:
+                # Sequential pulse states animate the halo while the position stays still.
+                for strength in (0.35, 0.75, 1.0, 0.55):
+                    save_frame(board_frame(
+                        board_after.fen(), move.uci(), ply, total, san, quality,
+                        episode_no, episode_total, True, strength
+                    ))
+            else:
+                save_frame(board_frame(
+                    board_after.fen(), move.uci(), ply, total, san, quality,
+                    episode_no, episode_total, False
+                ))
 
     save_frame(title_frame(
         "ПАРТИЯ РАЗОБРАНА",
         f"Найдено ключевых эпизодов: {len(moments)}\n\nКаждый ход отмечен своей оценкой.",
         episode_total
-    ))
+    ), repeats=5)
 
     output = os.path.join(workdir, "highlight.mp4")
     subprocess.run([
         "ffmpeg", "-y", "-framerate", "2", "-i", os.path.join(frame_dir, "%05d.png"),
-        "-vf", "zoompan=z='min(zoom+0.0012,1.045)':d=15:s=720x1280:fps=30,format=yuv420p",
+        "-vf", "zoompan=z='min(zoom+0.0008,1.025)':d=15:s=720x720:fps=30,format=yuv420p",
         "-c:v", "libx264", "-preset", "veryfast", "-crf", "21",
         "-movflags", "+faststart", output
     ], check=True, capture_output=True)
