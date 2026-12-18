@@ -15,7 +15,7 @@ export async function POST(request: Request) {
   }
   if (body?.sourceType === "pgn") {
    const pgnText = String(body?.pgnText || "").trim();
-   if (pgnText.length < 40 || pgnText.length > 2000000 || !/\\b1\\./.test(pgnText)) return NextResponse.json({error:"Не удалось распознать PGN. Проверь текст партии."},{status:400});
+   if (pgnText.length < 40 || pgnText.length > 2000000 || !/\b1\./.test(pgnText)) return NextResponse.json({error:"Не удалось распознать PGN. Проверь текст партии."},{status:400});
    const rows = await sql\`INSERT INTO chess_highlights.jobs (source_type,pgn_text) VALUES ('pgn',${pgnText}) RETURNING id\`;
    return NextResponse.json({id:rows[0].id},{status:201});
   }
