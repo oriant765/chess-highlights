@@ -153,7 +153,7 @@ def choose_player_color(game, github_login=None):
     return chess.WHITE if result != "0-1" else chess.BLACK
 
 
-def apimira_select_moments(candidates, max_picks=7):
+def apimira_select_moments(candidates, max_picks=1):
     """Choose contextual story moments from Stockfish-vetted player moves."""
     api_key = os.getenv("APIMIRA_API_KEY")
     if not api_key or len(candidates) < 2:
@@ -170,10 +170,13 @@ def apimira_select_moments(candidates, max_picks=7):
 - Учитывай предыдущие и следующие ходы, FEN до/после, угрозы, тактику, взятия,
   шахи, превращения, выигрыш материала, точную защиту под давлением, тихие сильные ходы,
   перелом позиции и комбинации из нескольких ходов.
-- Если несколько ходов — один эпизод, выбери главный ход или максимум два.
-- Выбирай разнообразные моменты по всей партии: обычно 3–7, но меньше, если достойных нет.
+- Выбери РОВНО ОДИН главный момент всей партии — самый сильный, редкий и зрелищный.
+- Сравнивай кандидатов между собой и выбери кульминацию партии, а не набор хайлайтов.
+- Предпочитай богатый контекст: перелом оценки, точная защита, комбинация, жертва,
+  выигрыш материала, матовая атака или единственный точный ход.
+- Не выбирай просто ранний точный ход или рутинное взятие.
 - Качество важнее количества. Не выдумывай варианты, которых нет в данных.
-- Не пиши объяснений. Верни строго JSON: {"selected_ids":[12,4,19]}.
+- Не пиши объяснений. Верни строго JSON с одним ID: {"selected_ids":[12]}.
 """
     user_payload = {
         "max_picks": max_picks,
@@ -293,7 +296,7 @@ def choose_moments(game, engine, player_color=chess.WHITE):
         if r["is_brilliant"] or r["loss"] <= 0.35 or r["is_check"] or
            r["is_capture"] or r["is_best_move"]
     ]
-    selected = apimira_select_moments(candidates, max_picks=7) if candidates else None
+    selected = apimira_select_moments(candidates, max_picks=1) if candidates else None
     if selected is None:
         fallback = [
             r for r in candidates
@@ -306,7 +309,7 @@ def choose_moments(game, engine, player_color=chess.WHITE):
         for item in sorted(fallback, key=lambda r: (r["is_brilliant"], r["is_best_move"], -r["loss"]), reverse=True):
             if item["is_brilliant"] or all(abs(item["ply"] - other["ply"]) > 3 for other in selected):
                 selected.append(item)
-        selected = selected[:7]
+        selected = selected[:1]
 
     selected_ids = {id(x) for x in selected}
     for item in player_records:
@@ -444,27 +447,15 @@ def render_video(game, moments, records, workdir, job_id):
 
     total = len(moves)
     if not moments:
-        raise ValueError("Не удалось найти моменты для создания видео.")
+        raise ValueError("Не удалось найти главный момент для создания видео.")
 
-    # Five moves before and three after each selected move. Merge overlapping
-    # windows so a sequence is never repeated in the final montage.
-    intervals = []
-    for moment in moments:
-        intervals.append([max(1, moment["ply"] - 10), min(total, moment["ply"] + 6), [moment]])
-    intervals.sort(key=lambda x: x[0])
-    merged = []
-    for start, end, moment in intervals:
-        if merged and start <= merged[-1][1] + 1:
-            merged[-1][1] = max(merged[-1][1], end)
-            merged[-1][2].extend(moment)
-        else:
-            merged.append([start, end, moment])
-
+    # Exactly one climax: the model chooses one move, then the edit tells its story.
+    hero = moments[0]
+    hero_ply = hero["ply"]
     record_by_ply = {r["ply"]: r for r in records}
     frame_dir = os.path.join(workdir, "frames")
     os.makedirs(frame_dir, exist_ok=True)
     idx = 0
-    episode_total = len(merged)
 
     def save_frame(frame, repeats=1):
         nonlocal idx
@@ -472,37 +463,46 @@ def render_video(game, moments, records, workdir, job_id):
             frame.save(os.path.join(frame_dir, f"{idx:05d}.png"))
             idx += 1
 
-    for episode_no, (start, end, episode_moments) in enumerate(merged, start=1):
-        key_plies = {item["ply"] for item in episode_moments}
-        for ply in range(start, end + 1):
-            board_after, move, san = snapshots[ply - 1]
-            record = record_by_ply[ply]
-            key_move = ply in key_plies
-            quality = (record["classification"], record["symbol"], record["quality"])
-            if key_move:
-                # Different highlight rhythms keep the montage from feeling repetitive.
-                rhythms = ((0.35, 0.8, 1.0), (0.7, 1.0), (0.25, 0.6, 1.0, 0.55), (0.5, 1.0))
-                strengths = rhythms[(episode_no - 1) % len(rhythms)]
-                for strength in strengths:
-                    save_frame(board_frame(
-                        board_after.fen(), move.uci(), ply, total, san, quality,
-                        episode_no, episode_total, True, strength
-                    ))
-            else:
+    # ACT 1 — rapid recap of the complete game, one quick beat per move.
+    for ply, (board_after, move, san) in enumerate(snapshots, start=1):
+        record = record_by_ply[ply]
+        save_frame(board_frame(
+            board_after.fen(), move.uci(), ply, total, san,
+            (record["classification"], record["symbol"], record["quality"]),
+            1, 1, False
+        ))
+
+    # ACT 2 — replay the build-up around the climax more slowly.
+    focus_start = max(1, hero_ply - 12)
+    focus_end = min(total, hero_ply + 4)
+    for ply in range(focus_start, focus_end + 1):
+        board_after, move, san = snapshots[ply - 1]
+        record = record_by_ply[ply]
+        is_hero = ply == hero_ply
+        quality = (record["classification"], record["symbol"], record["quality"])
+        if is_hero:
+            # Cinematic reveal: settle, pulse, then hold on the decisive move.
+            for strength, repeats in [(0.25, 2), (0.55, 2), (0.9, 3), (1.0, 4), (0.7, 2)]:
                 save_frame(board_frame(
                     board_after.fen(), move.uci(), ply, total, san, quality,
-                    episode_no, episode_total, False
-                ))
+                    1, 1, True, strength
+                ), repeats=repeats)
+        else:
+            for strength in (0.0, 0.25):
+                save_frame(board_frame(
+                    board_after.fen(), move.uci(), ply, total, san, quality,
+                    1, 1, False, strength
+                ), repeats=2)
 
-    # End on the final position of the actual game, not on a text card.
+    # Finish with a clean hold on the final position.
     if snapshots:
         final_board, final_move, final_san = snapshots[-1]
         final_record = record_by_ply[len(snapshots)]
         save_frame(board_frame(
             final_board.fen(), final_move.uci(), len(snapshots), total, final_san,
             (final_record["classification"], final_record["symbol"], final_record["quality"]),
-            episode_total, episode_total, False
-        ), repeats=3)
+            1, 1, False
+        ), repeats=5)
 
     output = os.path.join(workdir, "highlight.mp4")
     subprocess.run([
@@ -511,6 +511,7 @@ def render_video(game, moments, records, workdir, job_id):
         "-c:v", "libx264", "-preset", "veryfast", "-crf", "21",
         "-movflags", "+faststart", output
     ], check=True, capture_output=True)
+    log.info("Rendered full-game rapid recap plus cinematic focus on move %s (%s)", hero_ply, hero["san"])
     return output
 
 def upload_video(path, key):
