@@ -311,10 +311,7 @@ def choose_moments(game, engine, player_color=chess.WHITE):
                 selected.append(item)
         selected = selected[:1]
 
-    selected_ids = {id(x) for x in selected}
-    for item in player_records:
-        if item["is_brilliant"]:
-            selected_ids.add(id(item))
+    selected_ids = {id(x) for x in selected[:1]}
     selected = [r for r in player_records if id(r) in selected_ids]
     log.info("Stockfish analysed %d plies; selected %d contextual player moments",
              len(records), len(selected))
