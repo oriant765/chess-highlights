@@ -105,3 +105,12 @@
 .project-stage a:hover{text-decoration:underline}
 .project-id{margin-top:12px;color:var(--subtle);font:10px ui-monospace,SFMono-Regular,Consolas,monospace;overflow-wrap:anywhere}
 @media(max-width:520px){.project-card{padding:14px}.project-card-top{flex-direction:column;gap:8px}.project-card time{font-size:9px}.project-card-title h3{font-size:13px}}
+
+
+/* Предупреждение о статусе разработки */
+.development-notice{max-width:790px;margin:20px auto 0;display:flex;align-items:flex-start;gap:12px;padding:14px 17px;border:1px solid #d6a64d66;border-radius:11px;background:#d6a64d12;color:var(--text)}
+.development-notice-dot{width:8px;height:8px;flex:none;margin-top:5px;border-radius:50%;background:#c58a27;box-shadow:0 0 0 4px #c58a271c}
+.development-notice strong{display:block;font-size:12px;font-weight:700;color:#b17a1d}
+.development-notice p{margin:4px 0 0;color:var(--muted);font-size:11px;line-height:1.55}
+:root:not([data-theme="light"]) .development-notice strong{color:#e6bd70}
+@media(max-width:650px){.development-notice{margin-top:15px;padding:12px 13px;gap:10px}.development-notice p{font-size:10px}}
