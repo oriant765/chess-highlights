@@ -13,7 +13,7 @@ export async function POST(request: NextRequest) {
   if (body?.sourceType === "chesscom") {
    const sourceUrl = String(body?.sourceUrl || "").trim();
    let parsed: URL; try { parsed = new URL(sourceUrl); } catch { return NextResponse.json({error:"Укажи корректную ссылку Chess.com."},{status:400}); }
-   if (!["https:","http:"].includes(parsed.protocol) || !["chess.com","www.chess.com"].includes(parsed.hostname) || !/^\/(game|analysis)\//.test(parsed.pathname)) return NextResponse.json({error:"Поддерживаются ссылки на игры Chess.com."},{status:400});
+   if (!["https:","http:"].includes(parsed.protocol) || !["chess.com","www.chess.com"].includes(parsed.hostname) || !/^\/(live\/game|game|analysis)\//.test(parsed.pathname)) return NextResponse.json({error:"Поддерживаются ссылки на игры Chess.com."},{status:400});
    const rows = await sql`INSERT INTO chess_highlights.jobs (source_type,source_url,user_id) VALUES ('chesscom',${sourceUrl},${user.id}::uuid) RETURNING id`;
    return NextResponse.json({id:rows[0].id},{status:201});
   }
