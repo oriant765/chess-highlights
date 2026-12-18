@@ -6,7 +6,7 @@ type Theme = "dark" | "light";
 type PageTab = "source" | "moves" | "projects";
 export default function Home() {
  const [source,setSource]=useState<Source>("chesscom"),[url,setUrl]=useState(""),[pgn,setPgn]=useState(""),[fileName,setFileName]=useState(""),[busy,setBusy]=useState(false),[notice,setNotice]=useState(""),[jobId,setJobId]=useState("");
- const [theme,setTheme]=useState<Theme>("dark");
+ const [theme,setTheme]=useState<Theme>("light");
  const [activeTab,setActiveTab]=useState<PageTab>("source");
  const fileRef=useRef<HTMLInputElement>(null);
  useEffect(()=>{try{const saved=localStorage.getItem("oriant-twitch-theme");if(saved==="light"||saved==="dark")setTheme(saved);}catch{}},[]);
