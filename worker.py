@@ -275,7 +275,7 @@ def render_video(game, moments, records, workdir, job_id):
             merged[-1][1] = max(merged[-1][1], end)
             merged[-1][2].extend(moment)
         else:
-            merged.append([start, end, [moment]])
+            merged.append([start, end, moment])
 
     record_by_ply = {r["ply"]: r for r in records}
     frame_dir = os.path.join(workdir, "frames")
