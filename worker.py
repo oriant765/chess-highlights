@@ -200,16 +200,42 @@ def claim_job():
         cur.execute("UPDATE chess_highlights.jobs SET status='processing',started_at=now(),updated_at=now() WHERE id=%s",(job["id"],))
         return job
 
+def fail_stale_jobs():
+    """Close jobs left in processing after a worker crash or forced redeploy."""
+    with db() as conn, conn.cursor() as cur:
+        cur.execute("""
+            UPDATE chess_highlights.jobs
+            SET status='failed',
+                error_message='Обработка была прервана: исполнитель перестал обновлять задачу. Попробуйте запустить её ещё раз.',
+                progress_message='Обработка прервана',
+                updated_at=now()
+            WHERE status='processing'
+              AND updated_at < now() - interval '10 minutes'
+        """)
+        count = cur.rowcount
+    if count:
+        log.warning("Marked %s stale processing job(s) as failed", count)
+
 def main():
     log.info("Chess Highlights worker started")
+    last_stale_check = 0
     while True:
         try:
+            # Run periodically, including when the queue is empty. This also
+            # recovers jobs left behind by a previous worker deployment.
+            if time.monotonic() - last_stale_check >= 30:
+                fail_stale_jobs()
+                last_stale_check = time.monotonic()
             job=claim_job()
-            if not job: time.sleep(4); continue
+            if not job:
+                time.sleep(4)
+                continue
             try: process(job)
             except Exception as exc:
                 log.exception("Job %s failed",job["id"])
                 update_job(str(job["id"]),status="failed",error_message=str(exc)[:1000],progress_message="Ошибка обработки")
-        except Exception: log.exception("Worker loop error"); time.sleep(5)
+        except Exception:
+            log.exception("Worker loop error")
+            time.sleep(5)
 
 if __name__=="__main__": main()
