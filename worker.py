@@ -129,7 +129,7 @@ def classify_move(ply, before, after, move, board_before, board_after):
         return "Блестящий", "◆", "brilliant", improvement, loss
     # Opening theory is an engine-based approximation, not a named opening-book lookup.
     if ply <= 16 and loss <= 0.10:
-        return "Теория", "📖", "theory", improvement, loss
+        return "Теория", "T", "theory", improvement, loss
     if loss <= 0.10:
         return "Отличный", "★", "excellent", improvement, loss
     if loss <= 0.25:
@@ -263,7 +263,7 @@ def render_video(game, moments, records, workdir, job_id):
     # windows so a sequence is never repeated in the final montage.
     intervals = []
     for moment in moments:
-        intervals.append([max(1, moment["ply"] - 5), min(total, moment["ply"] + 3), moment])
+        intervals.append([max(1, moment["ply"] - 5), min(total, moment["ply"] + 3), [moment]])
     intervals.sort(key=lambda x: x[0])
     merged = []
     for start, end, moment in intervals:
