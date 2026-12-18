@@ -7,7 +7,7 @@ export async function GET(request: NextRequest) {
   const code = request.nextUrl.searchParams.get("code") || "";
   if (!code || !process.env.DATABASE_URL) return NextResponse.redirect(new URL("/?auth_error=1", request.url));
   try {
-    const upstream = await fetch("https://twitch-highlights.vercel.app/api/auth/sso/redeem", {
+    const upstream = await fetch("https://twitch-highlights.vercel.app/api/auth/me", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ code }),
