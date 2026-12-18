@@ -212,10 +212,11 @@ def choose_moments(game, engine, player_color=chess.WHITE):
             "quality": quality, "fen": board.fen(), "move": move.uci(),
             "is_check": board.is_check(), "is_capture": board_before.is_capture(move),
             "player_move": board_before.turn == player_color, "is_brilliant": chess_brilliant,
+            "is_best_move": move == best_move,
         })
         before = after
     player_records = [r for r in records if r["player_move"]]
-    candidates = [r for r in player_records if r["quality"] == "brilliant"
+    candidates = [r for r in player_records if r["quality"] == "brilliant" or r["is_best_move"]
         or (r["loss"] <= 0.22 and (r["is_check"] or r["is_capture"] or r["improvement"] >= 0.15))
         or (r["loss"] <= 0.12 and r["improvement"] >= 0.05)]
     candidates.extend(r for r in player_records if r["is_brilliant"] and r not in candidates)
