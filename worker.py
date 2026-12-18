@@ -118,53 +118,203 @@ def eval_cp(engine, board):
     score=info["score"].white()
     return max(-1000,min(1000,score.score(mate_score=1000)))/100.0
 
+def classify_move(ply, before, after, move, board_before, board_after):
+    """Approximate human-friendly move category from Stockfish evaluation swing."""
+    mover_is_white = board_before.turn == chess.WHITE
+    improvement = (after - before) if mover_is_white else (before - after)
+    loss = max(0.0, -improvement)
+    tactical = board_after.is_check() or board_before.is_capture(move) or move.promotion is not None
+
+    if improvement >= 1.5 and tactical and loss <= 0.10:
+        return "Блестящий", "◆", "brilliant", improvement, loss
+    # Opening theory is an engine-based approximation, not a named opening-book lookup.
+    if ply <= 16 and loss <= 0.10:
+        return "Теория", "📖", "theory", improvement, loss
+    if loss <= 0.10:
+        return "Отличный", "★", "excellent", improvement, loss
+    if loss <= 0.25:
+        return "Хороший", "✓", "good", improvement, loss
+    if loss <= 0.50:
+        return "Неточность", "?!", "inaccuracy", improvement, loss
+    if loss <= 1.00:
+        return "Ошибка", "?", "mistake", improvement, loss
+    return "Грубая ошибка", "??", "blunder", improvement, loss
+
+
 def choose_moments(game, engine):
-    board=game.board(); records=[]; ply=0; before=eval_cp(engine,board)
-    for move in game.mainline_moves():
-        ply+=1; san=board.san(move); board.push(move); after=eval_cp(engine,board)
-        swing=abs(after-before)
-        records.append({"ply":ply,"san":san,"before":before,"after":after,"swing":swing,"fen":board.fen(),"move":move.uci()})
-        before=after
-    candidates=[r for r in records if r["swing"]>=1.0]
-    if len(candidates)<3: candidates=sorted(records,key=lambda r:r["swing"],reverse=True)[:3]
-    candidates=sorted(candidates,key=lambda r:r["swing"],reverse=True)[:5]
-    return sorted(candidates,key=lambda r:r["ply"]), records
+    board = game.board()
+    records = []
+    before = eval_cp(engine, board)
+    for ply, move in enumerate(game.mainline_moves(), start=1):
+        board_before = board.copy()
+        san = board.san(move)
+        board.push(move)
+        after = eval_cp(engine, board)
+        label, symbol, quality, improvement, loss = classify_move(
+            ply, before, after, move, board_before, board
+        )
+        records.append({
+            "ply": ply, "san": san, "before": before, "after": after,
+            "swing": abs(after - before), "improvement": improvement,
+            "loss": loss, "classification": label, "symbol": symbol,
+            "quality": quality, "fen": board.fen(), "move": move.uci(),
+            "is_check": board.is_check(),
+            "is_capture": board_before.is_capture(move),
+        })
+        before = after
+
+    # Keep every brilliant move. If there are none, choose the strongest
+    # positive turning points rather than simply the largest blunders.
+    brilliant = [r for r in records if r["quality"] == "brilliant"]
+    if brilliant:
+        candidates = sorted(brilliant, key=lambda r: r["improvement"], reverse=True)[:5]
+    else:
+        tactical = [
+            r for r in records
+            if r["improvement"] >= 0.45 and r["quality"] in ("excellent", "good")
+            and (r["is_check"] or r["is_capture"] or r["improvement"] >= 0.9)
+        ]
+        candidates = sorted(tactical, key=lambda r: r["improvement"], reverse=True)[:3]
+        if not candidates and records:
+            candidates = sorted(records, key=lambda r: r["improvement"], reverse=True)[:1]
+
+    # Avoid selecting several adjacent moves as separate highlights.
+    selected = []
+    for item in sorted(candidates, key=lambda r: r["improvement"], reverse=True):
+        if all(abs(item["ply"] - other["ply"]) > 5 for other in selected):
+            selected.append(item)
+    return sorted(selected, key=lambda r: r["ply"]), records
 
 def font(size, bold=False):
     path="/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
     return ImageFont.truetype(path,size)
 
-def board_frame(fen, move_uci, ply, total, title):
-    board=chess.Board(fen); move=chess.Move.from_uci(move_uci)
-    svg=chess.svg.board(board, size=660, coordinates=False, lastmove=move, colors={"square light":"#e7e5df","square dark":"#66707d","margin":"#111722","coord":"#d6dbe2"})
-    png=cairosvg.svg2png(bytestring=svg.encode(),output_width=660,output_height=660)
-    board_img=Image.open(io.BytesIO(png)).convert("RGB")
-    canvas=Image.new("RGB",(720,1280),"#0d1118"); draw=ImageDraw.Draw(canvas)
-    draw.text((40,72),"CHESS HIGHLIGHTS",font=font(22,True),fill="#a7f36b")
-    draw.text((40,120),title[:34],font=font(30,True),fill="#f4f6fb")
-    canvas.paste(board_img,(30,260))
-    draw.text((40,1000),f"ХОД {ply}  ·  {total}",font=font(24,True),fill="#a7f36b")
-    draw.text((40,1055),"Ключевой момент партии",font=font(21),fill="#c8d0dc")
-    draw.rounded_rectangle((40,1140,680,1198),radius=15,fill="#1b2531",outline="#364352",width=2)
-    draw.text((62,1155),"♟  Анализ Stockfish",font=font(19,True),fill="#e8edf5")
+QUALITY_STYLES = {
+    "brilliant": ("#b8f4ff", "#123a4a", "◆"),
+    "theory": ("#c8b7ff", "#302653", "▤"),
+    "excellent": ("#a7f36b", "#263d1d", "★"),
+    "good": ("#8bd5ff", "#19384b", "✓"),
+    "inaccuracy": ("#ffd36e", "#4b3717", "?!"),
+    "mistake": ("#ffad72", "#4b281b", "?"),
+    "blunder": ("#ff7b83", "#4b1f28", "‼"),
+}
+
+
+def title_frame(title, subtitle, number):
+    canvas = Image.new("RGB", (720, 1280), "#0b1018")
+    draw = ImageDraw.Draw(canvas)
+    draw.rounded_rectangle((36, 44, 684, 1236), radius=34, fill="#111a26", outline="#293748", width=2)
+    draw.text((68, 105), "CHESS HIGHLIGHTS", font=font(23, True), fill="#a7f36b")
+    draw.rounded_rectangle((68, 250, 652, 310), radius=18, fill="#1d2b3a")
+    draw.text((92, 267), f"КЛЮЧЕВОЙ МОМЕНТ  {number}", font=font(20, True), fill="#c6d5e5")
+    draw.multiline_text((68, 405), title, font=font(46, True), fill="#f5f7fb", spacing=14)
+    draw.multiline_text((68, 590), subtitle, font=font(25), fill="#aebdce", spacing=12)
+    draw.line((68, 1000, 652, 1000), fill="#344457", width=2)
+    draw.text((68, 1040), "ЛУЧШИЕ ХОДЫ ПАРТИИ", font=font(20, True), fill="#a7f36b")
     return canvas
 
-def render_video(game, moments, workdir, job_id):
-    moves=list(game.mainline_moves()); board=game.board(); snapshots=[]
+
+def board_frame(fen, move_uci, ply, total, san, quality, episode, episode_total, key_move):
+    board = chess.Board(fen)
+    move = chess.Move.from_uci(move_uci)
+    svg = chess.svg.board(
+        board, size=660, coordinates=True, lastmove=move,
+        colors={"square light": "#e9edf2", "square dark": "#687789",
+                "margin": "#111a26", "coord": "#d6dee8"}
+    )
+    png = cairosvg.svg2png(bytestring=svg.encode(), output_width=660, output_height=660)
+    board_img = Image.open(io.BytesIO(png)).convert("RGB")
+    canvas = Image.new("RGB", (720, 1280), "#0b1018")
+    draw = ImageDraw.Draw(canvas)
+
+    draw.text((38, 42), "CHESS HIGHLIGHTS", font=font(20, True), fill="#a7f36b")
+    draw.text((38, 83), f"МОМЕНТ {episode}/{episode_total}", font=font(17, True), fill="#9eacbd")
+    draw.rounded_rectangle((36, 128, 684, 220), radius=20, fill="#172230", outline="#2d3c4d", width=2)
+    draw.text((60, 146), f"{ply}. {san}", font=font(31, True), fill="#f5f7fb")
+    draw.text((60, 188), "КЛЮЧЕВОЙ ХОД" if key_move else "ФРАГМЕНТ ПАРТИИ", font=font(15, True), fill="#a7f36b" if key_move else "#aebdce")
+
+    canvas.paste(board_img, (30, 260))
+
+    label, symbol, quality_name = quality
+    fg, bg, icon = QUALITY_STYLES.get(quality_name, ("#dce5ef", "#263342", "•"))
+    draw.rounded_rectangle((38, 962, 682, 1045), radius=19, fill=bg, outline=fg, width=2)
+    draw.text((62, 981), f"{icon}  {label.upper()}", font=font(25, True), fill=fg)
+    draw.text((62, 1075), f"ХОД {ply}  ИЗ {total}", font=font(19, True), fill="#c8d3df")
+    draw.text((62, 1120), "Stockfish · оценка качества хода", font=font(16), fill="#8292a5")
+    draw.rounded_rectangle((38, 1180, 682, 1190), radius=5, fill="#263342")
+    draw.rounded_rectangle((38, 1180, 38 + int(644 * min(1, max(0, ply / max(1, total)))), 1190), radius=5, fill="#a7f36b")
+    return canvas
+
+
+def render_video(game, moments, records, workdir, job_id):
+    moves = list(game.mainline_moves())
+    board = game.board()
+    snapshots = []
     for move in moves:
-        san=board.san(move); board.push(move); snapshots.append((board.copy(),move,san))
-    frame_dir=os.path.join(workdir,"frames"); os.makedirs(frame_dir,exist_ok=True)
-    idx=0; total=len(moves)
+        san = board.san(move)
+        board.push(move)
+        snapshots.append((board.copy(), move, san))
+
+    total = len(moves)
+    if not moments:
+        raise ValueError("Не удалось найти моменты для создания видео.")
+
+    # Five moves before and three after each selected move. Merge overlapping
+    # windows so a sequence is never repeated in the final montage.
+    intervals = []
     for moment in moments:
-        lo=max(0,moment["ply"]-4); hi=min(total,moment["ply"]+2)
-        for i in range(lo,hi):
-            b,m,san=snapshots[i]
-            title=f"{moment['san']}  ·  {moment['swing']:+.1f}"
-            frame=board_frame(b.fen(),m.uci(),i+1,total,title)
-            frame.save(os.path.join(frame_dir,f"{idx:05d}.png")); idx+=1
-    if idx==0: raise ValueError("В партии недостаточно ходов для создания видео.")
-    output=os.path.join(workdir,"highlight.mp4")
-    subprocess.run(["ffmpeg","-y","-framerate","2","-i",os.path.join(frame_dir,"%05d.png"),"-vf","fps=30,format=yuv420p","-c:v","libx264","-preset","veryfast","-crf","22","-movflags","+faststart",output],check=True,capture_output=True)
+        intervals.append([max(1, moment["ply"] - 5), min(total, moment["ply"] + 3), moment])
+    intervals.sort(key=lambda x: x[0])
+    merged = []
+    for start, end, moment in intervals:
+        if merged and start <= merged[-1][1] + 1:
+            merged[-1][1] = max(merged[-1][1], end)
+            merged[-1][2].append(moment)
+        else:
+            merged.append([start, end, [moment]])
+
+    record_by_ply = {r["ply"]: r for r in records}
+    frame_dir = os.path.join(workdir, "frames")
+    os.makedirs(frame_dir, exist_ok=True)
+    idx = 0
+    episode_total = len(merged)
+
+    def save_frame(frame):
+        nonlocal idx
+        frame.save(os.path.join(frame_dir, f"{idx:05d}.png"))
+        idx += 1
+
+    for episode_no, (start, end, episode_moments) in enumerate(merged, start=1):
+        key = max(episode_moments, key=lambda r: r["improvement"])
+        headline = "БЛЕСТЯЩИЙ ХОД" if key["quality"] == "brilliant" else "ЛУЧШИЙ МОМЕНТ"
+        save_frame(title_frame(
+            headline,
+            f"{key['ply']}. {key['san']}\n\nПять ходов подготовки,\nрешающий момент и продолжение.",
+            episode_no
+        ))
+        for ply in range(start, end + 1):
+            board_after, move, san = snapshots[ply - 1]
+            record = record_by_ply[ply]
+            key_move = any(ply == item["ply"] for item in episode_moments)
+            quality = (record["classification"], record["symbol"], record["quality"])
+            save_frame(board_frame(
+                board_after.fen(), move.uci(), ply, total, san, quality,
+                episode_no, episode_total, key_move
+            ))
+
+    save_frame(title_frame(
+        "ПАРТИЯ РАЗОБРАНА",
+        f"Найдено ключевых эпизодов: {len(moments)}\n\nКаждый ход отмечен своей оценкой.",
+        episode_total
+    ))
+
+    output = os.path.join(workdir, "highlight.mp4")
+    subprocess.run([
+        "ffmpeg", "-y", "-framerate", "2", "-i", os.path.join(frame_dir, "%05d.png"),
+        "-vf", "zoompan=z='min(zoom+0.0012,1.045)':d=15:s=720x1280:fps=30,format=yuv420p",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "21",
+        "-movflags", "+faststart", output
+    ], check=True, capture_output=True)
     return output
 
 def upload_video(path, key):
@@ -176,21 +326,30 @@ def upload_video(path, key):
     return client.generate_presigned_url("get_object",Params={"Bucket":"chess-highlights","Key":key},ExpiresIn=604800)
 
 def process(job):
-    job_id=str(job["id"]); update_job(job_id,status="processing",progress=5,progress_message="Загружаем партию")
-    game=read_game(job); update_job(job_id,progress=15,progress_message="Анализируем ходы Stockfish")
+    job_id = str(job["id"])
+    update_job(job_id, status="processing", progress=5, progress_message="Загружаем партию")
+    game = read_game(job)
+    update_job(job_id, progress=15, progress_message="Анализируем каждый ход Stockfish")
     with chess.engine.SimpleEngine.popen_uci(ENGINE_PATH) as engine:
-        moments,records=choose_moments(game,engine)
-    update_job(job_id,progress=60,progress_message="Создаём видео хайлайтов")
+        moments, records = choose_moments(game, engine)
+    update_job(job_id, progress=60, progress_message="Монтируем лучшие эпизоды партии")
     with tempfile.TemporaryDirectory() as workdir:
-        video=render_video(game,moments,workdir,job_id)
-        update_job(job_id,progress=80,progress_message="Загружаем готовое видео в хранилище")
-        key=f"jobs/{job_id}/highlight.mp4"; url=upload_video(video,key)
-    update_job(job_id,progress=90,progress_message="Сохраняем найденные лучшие моменты")
+        video = render_video(game, moments, records, workdir, job_id)
+        update_job(job_id, progress=80, progress_message="Загружаем готовое видео в хранилище")
+        key = f"jobs/{job_id}/highlight.mp4"
+        url = upload_video(video, key)
+    update_job(job_id, progress=90, progress_message="Сохраняем найденные лучшие моменты")
     with db() as conn, conn.cursor() as cur:
-        cur.execute("DELETE FROM chess_highlights.highlights WHERE job_id=%s",(job_id,))
+        cur.execute("DELETE FROM chess_highlights.highlights WHERE job_id=%s", (job_id,))
         for m in moments:
-            cur.execute("INSERT INTO chess_highlights.highlights(job_id,ply,san,evaluation_before,evaluation_after,swing,label) VALUES (%s,%s,%s,%s,%s,%s,%s)",(job_id,m["ply"],m["san"],m["before"],m["after"],m["swing"],"Тактический поворот" if m["swing"]>=2 else "Ключевой ход"))
-        cur.execute("UPDATE chess_highlights.jobs SET status='completed',progress=100,progress_message='Хайлайт готов',result_bucket_path=%s,result_url=%s,completed_at=now(),updated_at=now() WHERE id=%s",(key,url,job_id))
+            cur.execute(
+                "INSERT INTO chess_highlights.highlights(job_id,ply,san,evaluation_before,evaluation_after,swing,label) VALUES (%s,%s,%s,%s,%s,%s,%s)",
+                (job_id, m["ply"], m["san"], m["before"], m["after"], m["swing"], m["classification"])
+            )
+        cur.execute(
+            "UPDATE chess_highlights.jobs SET status='completed',progress=100,progress_message='Хайлайт готов',result_bucket_path=%s,result_url=%s,completed_at=now(),updated_at=now() WHERE id=%s",
+            (key, url, job_id)
+        )
 
 def claim_job():
     with db() as conn, conn.cursor() as cur:
