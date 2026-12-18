@@ -84,6 +84,10 @@ def fetch_chesscom(url):
             payload = response.json()
             if payload.get("game"):
                 return callback_game_to_pgn(payload)
+        except requests.HTTPError as exc:
+            if exc.response is not None and exc.response.status_code == 404:
+                raise ValueError(f"Chess.com вернул 404 для игры {game_id}: проверь, что ссылка ведёт на существующую публичную партию.")
+            log.warning("Chess.com callback/TCN retrieval failed for %s: %s", game_id, exc)
         except Exception as exc:
             log.warning("Chess.com callback/TCN retrieval failed for %s: %s", game_id, exc)
     response=requests.get(url, headers={"User-Agent":"Mozilla/5.0 (compatible; ChessHighlights/1.0)"}, timeout=30)
