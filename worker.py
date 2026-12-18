@@ -267,7 +267,7 @@ def render_video(game, moments, records, workdir, job_id):
     # windows so a sequence is never repeated in the final montage.
     intervals = []
     for moment in moments:
-        intervals.append([max(1, moment["ply"] - 5), min(total, moment["ply"] + 3), [moment]])
+        intervals.append([max(1, moment["ply"] - 10), min(total, moment["ply"] + 6), [moment]])
     intervals.sort(key=lambda x: x[0])
     merged = []
     for start, end, moment in intervals:
