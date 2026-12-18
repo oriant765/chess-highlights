@@ -234,7 +234,9 @@ def choose_moments(game, engine, player_color=chess.WHITE):
     candidates = [
         r for r in player_records
         if r["is_brilliant"] or (
-            r["loss"] <= 0.03 and (\n                r["is_check"] or r["is_capture"] or r["is_best_move"] or r["ply"] > 16\n            )
+            r["loss"] <= 0.03 and (
+                r["is_check"] or r["is_capture"] or r["is_best_move"] or r["ply"] > 16
+            )
         )
     ]
 
