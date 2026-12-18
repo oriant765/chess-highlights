@@ -113,7 +113,9 @@ def process(job):
     update_job(job_id,progress=60,progress_message="Создаём видео хайлайтов")
     with tempfile.TemporaryDirectory() as workdir:
         video=render_video(game,moments,workdir,job_id)
+        update_job(job_id,progress=80,progress_message="Загружаем готовое видео в хранилище")
         key=f"jobs/{job_id}/highlight.mp4"; url=upload_video(video,key)
+    update_job(job_id,progress=90,progress_message="Сохраняем найденные лучшие моменты")
     with db() as conn, conn.cursor() as cur:
         cur.execute("DELETE FROM chess_highlights.highlights WHERE job_id=%s",(job_id,))
         for m in moments:
