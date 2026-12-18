@@ -19,3 +19,9 @@
 .empty-collection h3{margin:0 0 5px;color:var(--text);font:700 13px Manrope,sans-serif}
 .empty-collection p{margin:0;color:var(--muted);font-size:11px;line-height:1.6}
 @media(max-width:650px){.hero{padding-top:49px;padding-bottom:27px}.hero h1{letter-spacing:-1.9px}.section-nav{gap:6px}.section-nav-item{flex-direction:column;gap:5px;padding:11px 5px;font-size:10px}.collection-section{padding:21px 17px}.empty-collection{align-items:flex-start;padding:15px;gap:11px}.collection-heading p{max-width:245px}}
+
+/* Переключаемые страницы */
+.section-nav-item{width:100%;font-family:inherit;cursor:pointer}
+.section-nav-item:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+.tab-panel{animation:tab-enter .22s ease both}
+@keyframes tab-enter{from{opacity:0;transform:translateY(7px)}to{opacity:1;transform:translateY(0)}}
