@@ -70,7 +70,7 @@ def callback_game_to_pgn(payload):
 
 def fetch_chesscom(url):
     import re, html as htmlmod, json
-    match = re.search(r"/(?:live/)?game/(\\d+)", url, re.I)
+    match = re.search(r"/(?:live/)?game/(\d+)", url, re.I)
     if match:
         game_id = match.group(1)
         callback_url = f"https://www.chess.com/callback/live/game/{game_id}"
@@ -89,7 +89,7 @@ def fetch_chesscom(url):
     response=requests.get(url, headers={"User-Agent":"Mozilla/5.0 (compatible; ChessHighlights/1.0)"}, timeout=30)
     response.raise_for_status()
     html=response.text
-    candidates=re.findall(r'"pgn"\\s*:\\s*"((?:\\\\.|[^"\\\\])*)"', html)
+    candidates=re.findall(r'"pgn"\s*:\s*"((?:\\.|[^"\\])*)"', html)
     for raw in candidates:
         try:
             decoded=json.loads('"' + raw + '" ')
