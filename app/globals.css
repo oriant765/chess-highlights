@@ -34,3 +34,52 @@
 .account-action:hover{background:var(--surface);color:var(--text)}
 .account-loading{margin-left:8px;font-size:10px;color:var(--subtle)}
 @media(max-width:650px){.account-login,.account-chip{margin-left:2px;padding:6px 7px;font-size:10px}.account-chip span{max-width:75px}.account-loading{display:none}}
+
+
+/* Дополнительная адаптация для телефонов */
+@media(max-width:650px){
+  html,body{width:100%;overflow-x:hidden}
+  .shell{width:100%;max-width:100%;padding-left:14px;padding-right:14px}
+  .topbar{min-width:0;gap:8px}
+  .brand{min-width:0;gap:7px;font-size:15px;white-space:nowrap}
+  .brand-mark{width:29px;height:29px;flex:none;font-size:19px}
+  .nav-right{min-width:0;gap:6px;flex-shrink:0}
+  .theme-toggle{width:32px;height:32px;flex:none}
+  .account-login,.account-chip{max-width:145px;min-width:0;margin-left:0;padding:6px 7px;font-size:10px}
+  .account-login{gap:5px}
+  .account-chip span{max-width:66px}
+  .hero{padding-left:2px;padding-right:2px}
+  .hero h1{font-size:clamp(34px,9vw,48px);overflow-wrap:anywhere}
+  .hero-copy{max-width:100%;padding:0 4px;font-size:13px}
+  .section-nav{grid-template-columns:repeat(3,minmax(0,1fr));gap:5px}
+  .section-nav-item{min-width:0;min-height:62px;padding:9px 3px;font-size:clamp(9px,2.7vw,10px);line-height:1.25;text-align:center;overflow-wrap:anywhere}
+  .section-nav-item svg{width:16px;height:16px;flex:none}
+  .workspace,.collection-section{width:100%;min-width:0;padding:19px 14px}
+  .tabs{min-width:0;gap:4px;padding:4px}
+  .tab{min-width:0;gap:5px;padding:0 5px;font-size:10px;white-space:normal;line-height:1.25}
+  .tab svg{width:14px;height:14px;flex:none}
+  .url-input{min-width:0;gap:7px;padding:0 10px}
+  .url-input input{min-width:0;font-size:12px}
+  .input-area textarea{min-width:0;max-width:100%}
+  .file-row{flex-wrap:wrap}
+  .file-name{min-width:0;overflow-wrap:anywhere}
+  .panel-footer{min-width:0}
+  .privacy-note{line-height:1.5}
+  .create-btn{min-height:44px}
+  .empty-collection{min-width:0}
+  .empty-collection>div:last-child{min-width:0}
+  .empty-collection p{overflow-wrap:anywhere}
+}
+@media(max-width:390px){
+  .shell{padding-left:11px;padding-right:11px}
+  .brand{font-size:13px;letter-spacing:-.5px}
+  .brand-mark{width:27px;height:27px}
+  .nav-right{gap:4px}
+  .theme-toggle{width:29px;height:29px;margin:0}
+  .account-login,.account-chip{font-size:9px;padding:5px}
+  .account-chip span{max-width:52px}
+  .section-nav-item{font-size:9px}
+  .workspace,.collection-section{padding-left:12px;padding-right:12px}
+  .collection-heading{gap:10px}
+  .collection-heading h2,.panel-heading h2{font-size:19px}
+}
