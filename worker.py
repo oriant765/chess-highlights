@@ -247,6 +247,7 @@ def choose_moments(game, engine, player_color=chess.WHITE):
         san = board.san(move)
         material_before = material_balance(board_before, mover)
         before_info = engine.analyse(board_before, chess.engine.Limit(depth=14))
+        best_eval = score_for_color(before_info, mover)
         best_move = before_info.get("pv", [None])[0]
         best_san = board_before.san(best_move) if best_move else ""
 
