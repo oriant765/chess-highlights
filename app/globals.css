@@ -25,3 +25,12 @@
 .section-nav-item:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
 .tab-panel{animation:tab-enter .22s ease both}
 @keyframes tab-enter{from{opacity:0;transform:translateY(7px)}to{opacity:1;transform:translateY(0)}}
+
+.account-login,.account-chip{display:flex;align-items:center;gap:7px;margin-left:10px;padding:7px 10px;border:1px solid var(--accent-border);border-radius:9px;background:var(--accent-soft);color:var(--text);font-size:11px;font-weight:600;text-decoration:none;white-space:nowrap}
+.account-login:hover{border-color:var(--accent);background:var(--surface)}
+.account-chip img{border-radius:50%;object-fit:cover}
+.account-chip span{max-width:125px;overflow:hidden;text-overflow:ellipsis}
+.account-action{display:grid;place-items:center;width:25px;height:25px;border:0;border-radius:6px;background:transparent;color:var(--muted);cursor:pointer}
+.account-action:hover{background:var(--surface);color:var(--text)}
+.account-loading{margin-left:8px;font-size:10px;color:var(--subtle)}
+@media(max-width:650px){.account-login,.account-chip{margin-left:2px;padding:6px 7px;font-size:10px}.account-chip span{max-width:75px}.account-loading{display:none}}
