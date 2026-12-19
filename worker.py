@@ -735,7 +735,7 @@ def transcribe_music_words(audio_path):
             headers={"Authorization": "Bearer " + api_key},
             files={"file": ("music.mp3", audio_file, "audio/mpeg")},
             data=[
-                ("model", os.getenv("GROQ_STT_MODEL", "whisper-large-v3-turbo")),
+                ("model", os.getenv("GROQ_STT_MODEL", "whisper-large-v3")),
                 ("response_format", "verbose_json"),
                 ("timestamp_granularities[]", "word"),
                 ("timestamp_granularities[]", "segment"),
@@ -802,22 +802,64 @@ def detect_music_highlights(audio_path, beats, lyrics=None):
         end = start + 5.0
         local_beats = [b for b in beats if start <= b["time"] < end]
         strengths = [float(b.get("strength", 0.0)) for b in local_beats]
-        lyric_words = [
-            str(item.get("word", "")).strip()
-            for item in lyrics
+        local_tokens = [
+            item for item in lyrics
             if start <= float(item.get("start", -1)) < end
             and str(item.get("word", "")).strip()
         ]
+        lyric_words = [str(item.get("word", "")).strip() for item in local_tokens]
+        # Build real vocal phrases from Whisper timestamps. A phrase boundary is
+        # a clear pause or punctuation; this is more useful than raw word count.
+        phrases = []
+        current = []
+        for token in local_tokens:
+            token_text = str(token.get("word", "")).strip()
+            token_start = float(token.get("start", 0.0))
+            token_end = float(token.get("end", token_start))
+            previous_end = float(current[-1].get("end", 0.0)) if current else token_start
+            if current and (token_start - previous_end > 0.48 or
+                            any(mark in str(current[-1].get("word", "")) for mark in ".!?")):
+                phrases.append(current)
+                current = []
+            current.append(token)
+        if current:
+            phrases.append(current)
+        phrase_events = []
+        for phrase in phrases:
+            phrase_text = " ".join(str(token.get("word", "")).strip() for token in phrase)
+            phrase_start = float(phrase[0].get("start", start))
+            phrase_end = float(phrase[-1].get("end", phrase_start))
+            phrase_duration = max(0.12, phrase_end - phrase_start)
+            phrase_events.append({
+                "start": round(phrase_start, 2), "end": round(phrase_end, 2),
+                "text": phrase_text[:120], "words": len(phrase),
+                "weight": round(min(1.0, 0.35 + len(phrase) / 9.0 + min(0.25, phrase_duration / 12.0)), 3)
+            })
         beat_mean = float(np.mean(strengths)) if strengths else 0.0
         beat_peak = max(strengths, default=0.0)
         beat_density = min(1.0, len(local_beats) / 10.0)
         vocal_density = min(1.0, len(lyric_words) / 18.0)
+        phrase_score = min(1.0, sum(float(p["weight"]) for p in phrase_events) / 2.2)
+        phrase_beat_fit = 0.0
+        if phrase_events and local_beats:
+            phrase_beat_fit = max(
+                float(p["weight"]) * max(
+                    (float(b.get("strength", 0.0)) *
+                     max(0.0, 1.0 - min(abs(float(b["time"]) - edge)
+                                        for edge in (float(p["start"]), float(p["end"]))) / 0.65)
+                     for b in local_beats), default=0.0)
+                for p in phrase_events
+            )
+        # Vocals and phrase structure now outweigh raw loudness. A loud
+        # instrumental transient alone should not win the hero section.
         score = (
-            0.34 * float(value) +
-            0.28 * beat_mean +
-            0.18 * beat_peak +
-            0.10 * beat_density +
-            0.10 * vocal_density
+            0.20 * float(value) +
+            0.18 * beat_mean +
+            0.10 * beat_peak +
+            0.07 * beat_density +
+            0.15 * vocal_density +
+            0.17 * phrase_score +
+            0.13 * phrase_beat_fit
         )
         candidates.append({
             "start": round(start, 2),
@@ -827,7 +869,11 @@ def detect_music_highlights(audio_path, beats, lyrics=None):
             "beat_mean": round(beat_mean, 3),
             "beat_peak": round(beat_peak, 3),
             "beat_count": len(local_beats),
-            "lyrics": " ".join(lyric_words)[:220]
+            "vocal_density": round(vocal_density, 3),
+            "phrase_score": round(phrase_score, 3),
+            "phrase_beat_fit": round(phrase_beat_fit, 3),
+            "lyrics": " ".join(lyric_words)[:220],
+            "lyric_phrases": phrase_events[:8]
         })
 
     chosen = []
@@ -893,11 +939,13 @@ def groq_music_timing_plan(beats, records, hero_ply, last_ply, lyrics=None, musi
             "Every move, including the hero move, must land on a nearby beat. Keep ordinary consecutive move starts between 0.95 and 1.65 seconds apart so the animation and 0.42-second badge hold finish before the next move; never create a dramatic empty pause before the hero.",
             "Do not add a special pause before the hero move: place it within 0.95–1.65 seconds after the previous move. Leave at least 4.7 seconds after the hero starts for its full animation, impact and badge hold.",
             "The ranked music_sections cover the COMPLETE uploaded song. Compare sections across the entire duration and select exactly one best climax/drop/chorus. Do not default to the first loud section or an early beat.",
-            "Place the hero chess move on the strongest suitable measured beat inside the selected best section, preferably at its most expressive beat/vocal phrase. The hero timestamp must correspond to that section's actual timestamp in the original song.",
-            "Use timestamped lyric words and phrase starts from the selected section as semantic cues. Consider lyrics across the whole song, not only its opening. Never invent lyrics.",
+            "The hero moment is primarily a VOCAL/LYRIC moment, not merely the loudest instrumental beat. Give timestamped words, phrase starts, phrase endings and meaningful vocal emphasis at least equal importance to beat strength.",
+            "Choose the best full-song section using its lyric_phrases, phrase_beat_fit and vocal_density. Prefer a memorable, emotionally emphatic or clearly articulated sung phrase whose timing reinforces the chess tactic; a loud instrumental-only section must lose to a strong vocal phrase when the latter has good rhythmic support.",
+            "Place the hero move on a measured beat tightly aligned with the start, stressed word or ending of the chosen lyric phrase (ideally within 0.00–0.30 seconds of the vocal accent). Do not place it on an unrelated beat just because that beat has a higher raw strength.",
+            "Use exact timestamped lyric words and phrase boundaries as timing anchors. Compare vocal phrases across the ENTIRE song, not only its opening. Never invent lyrics or infer words that Whisper did not return.",
             "Schedule all moves before the hero backwards from the chosen climax timestamp, using earlier beats as a rhythmic build-up. Ordinary moves use lighter beats; captures and checks use stronger accents. The first move must occur before the hero so the audio excerpt contains the lead-in.",
-            "For ordinary moves, use lighter rhythmic beats; for captures/checks use stronger accents; reserve the strongest suitable beat and vocal phrase for the hero move.",
-            "Prefer strong musical accents for captures, checks and excellent moves. Put the hero move on one of the strongest suitable accents, ideally with a lyric phrase that reinforces the tactic or climax.",
+            "For ordinary moves, use lighter rhythmic beats; for captures/checks use stronger accents. Reserve the strongest beat that is also well aligned to a standout vocal phrase for the hero move.",
+            "The hero's lyric phrase alignment takes priority over a small difference in beat strength. Prefer an on-beat stressed word or phrase boundary over a louder beat that falls between sung words.",
             "Do not force every move onto a lyric; prioritize beat alignment and natural visual pacing.",
             "Do not invent timestamps, beats or chess moves.",
             "Return JSON only: {\"moves\":[{\"ply\":1,\"beat_index\":0,\"lyric\":\"optional exact lyric phrase\"}]}"
@@ -905,7 +953,7 @@ def groq_music_timing_plan(beats, records, hero_ply, last_ply, lyrics=None, musi
         "hero_ply": hero_ply,
         "moves": moves,
         "beats": planner_beats,
-        "timestamped_lyrics": lyric_context[:500],
+        "timestamped_lyrics": lyric_context[:700],
         "music_sections": top_sections
     }
     try:
@@ -981,7 +1029,26 @@ def build_music_timing_plan(audio_path, game, moments, records):
     if not hero_candidates:
         midpoint = (section_start + section_end) / 2.0
         hero_candidates = [min(range(len(beats)), key=lambda i: abs(beats[i]["time"] - midpoint))]
-    hero_index = max(hero_candidates, key=lambda i: beats[i]["strength"])
+    # Score the hero beat by both transient strength and alignment with an
+    # actual sung phrase. Vocal alignment wins over a modest raw-beat advantage.
+    phrase_events = best_section.get("lyric_phrases", [])
+    def hero_beat_score(index):
+        beat = beats[index]
+        strength = float(beat.get("strength", 0.0))
+        if not phrase_events:
+            return strength
+        vocal_fit = 0.0
+        for phrase in phrase_events:
+            phrase_start = float(phrase.get("start", 0.0))
+            phrase_end = float(phrase.get("end", phrase_start))
+            distance = min(abs(float(beat["time"]) - phrase_start),
+                           abs(float(beat["time"]) - phrase_end))
+            # Also reward a beat landing on a timestamped word inside a phrase.
+            if distance <= 0.38:
+                vocal_fit = max(vocal_fit, float(phrase.get("weight", 0.5)) *
+                                (1.0 - distance / 0.38))
+        return 0.38 * strength + 0.62 * vocal_fit
+    hero_index = max(hero_candidates, key=hero_beat_score)
     chosen_by_ply = {hero_ply: hero_index}
 
     cursor_index = hero_index
