@@ -114,3 +114,26 @@
 .development-notice p{margin:4px 0 0;color:var(--muted);font-size:11px;line-height:1.55}
 :root:not([data-theme="light"]) .development-notice strong{color:#e6bd70}
 @media(max-width:650px){.development-notice{margin-top:15px;padding:12px 13px;gap:10px}.development-notice p{font-size:10px}}
+
+
+/* Выбор кульминационного шахматного хода */
+.best-games-list{display:grid;gap:15px;margin-top:22px}
+.best-game-card{padding:17px;border:1px solid var(--line-strong);border-radius:12px;background:var(--surface-2)}
+.best-game-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:15px}
+.best-game-heading h3{margin:0;color:var(--text);font:700 14px Manrope,sans-serif}
+.best-game-heading p{margin:6px 0 0;color:var(--muted);font-size:10px}
+.best-moves-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
+.best-move-option{min-width:0;padding:12px;border:1px solid var(--line);border-radius:9px;background:var(--surface)}
+.best-move-option.chosen{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}
+.best-move-top{display:flex;align-items:center;justify-content:space-between;gap:7px}
+.best-move-top strong{color:var(--text);font:700 13px Manrope,sans-serif}
+.best-move-top span{padding:3px 6px;border-radius:6px;background:var(--accent-soft);color:var(--accent);font-size:9px;font-weight:700}
+.best-move-option>p{margin:7px 0 10px;color:var(--muted);font-size:10px}
+.choose-move-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;width:100%;padding:8px 9px;border:1px solid var(--accent-border);border-radius:7px;background:var(--accent-soft);color:var(--text);font:600 10px Manrope,sans-serif;cursor:pointer}
+.choose-move-btn:hover:not(:disabled){border-color:var(--accent);background:var(--surface-2)}
+.choose-move-btn:disabled{opacity:.55;cursor:wait}
+.selected-move-label{display:inline-flex;align-items:center;gap:5px;color:var(--accent);font-size:10px;font-weight:700}
+.best-game-hint{margin:13px 0 0;color:var(--muted);font-size:11px;line-height:1.55}
+.inline-link-button{padding:0;border:0;background:none;color:var(--accent);font:700 inherit;cursor:pointer;text-decoration:underline;text-underline-offset:3px}
+.project-status.awaiting_selection{background:#e8a43a20;color:#b87913}
+@media(max-width:520px){.best-moves-grid{grid-template-columns:1fr}.best-game-card{padding:13px}.best-game-heading{align-items:flex-start}.best-game-heading h3{font-size:12px}}
