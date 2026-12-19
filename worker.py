@@ -701,6 +701,39 @@ def upload_video(path, key):
     client.upload_file(path,"chess-highlights",key,ExtraArgs={"ContentType":"video/mp4"})
     return client.generate_presigned_url("get_object",Params={"Bucket":"chess-highlights","Key":key},ExpiresIn=604800)
 
+def add_music_track(video_path, audio_path, workdir):
+    """Select the loudest continuous excerpt that fits the highlight, then mux it."""
+    import array
+    probe = subprocess.run(["ffmpeg", "-v", "error", "-i", audio_path, "-f", "f32le", "-ac", "1", "-ar", "11025", "pipe:1"], check=True, capture_output=True)
+    samples = array.array("f")
+    samples.frombytes(probe.stdout)
+    if not samples:
+        raise ValueError("Не удалось прочитать музыкальный файл.")
+    duration_result = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", video_path], check=True, capture_output=True, text=True)
+    video_duration = float(duration_result.stdout.strip())
+    sample_rate = 11025
+    track_duration = len(samples) / sample_rate
+    start = 0.0
+    if track_duration > video_duration:
+        window = max(1, int(video_duration * sample_rate))
+        hop = max(1, sample_rate // 2)
+        best_energy, best_start = -1.0, 0
+        for offset in range(0, max(1, len(samples) - window + 1), hop):
+            end = min(len(samples), offset + window)
+            energy = sum(float(v) * float(v) for v in samples[offset:end]) / max(1, end-offset)
+            if energy > best_energy:
+                best_energy, best_start = energy, offset
+        start = best_start / sample_rate
+    output = os.path.join(workdir, "highlight_with_music.mp4")
+    fade_out = max(0.0, video_duration - 1.2)
+    subprocess.run(["ffmpeg", "-y", "-ss", f"{start:.3f}", "-i", audio_path, "-i", video_path,
+        "-map", "1:v:0", "-map", "0:a:0", "-t", f"{video_duration:.3f}",
+        "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
+        "-af", f"afade=t=in:st=0:d=0.8,afade=t=out:st={fade_out:.3f}:d=1.2",
+        "-shortest", "-movflags", "+faststart", output], check=True, capture_output=True)
+    return output
+
+
 def process(job):
     job_id = str(job["id"])
     update_job(job_id, status="processing", progress=5, progress_message="Загружаем партию")
@@ -724,6 +757,13 @@ def process(job):
     update_job(job_id, progress=60, progress_message="Монтируем лучшие эпизоды партии")
     with tempfile.TemporaryDirectory() as workdir:
         video = render_video(game, moments, records, workdir, job_id)
+        music_data = job.get("music_base64")
+        if music_data:
+            update_job(job_id, progress=76, progress_message="Подбираем музыкальный фрагмент")
+            audio_path = os.path.join(workdir, "uploaded_music")
+            with open(audio_path, "wb") as audio_file:
+                audio_file.write(__import__("base64").b64decode(music_data))
+            video = add_music_track(video, audio_path, workdir)
         update_job(job_id, progress=80, progress_message="Загружаем готовое видео в хранилище")
         key = f"jobs/{job_id}/highlight.mp4"
         url = upload_video(video, key)
@@ -736,7 +776,7 @@ def process(job):
                 (job_id, m["ply"], m["san"], m["before"], m["after"], m["swing"], m["classification"])
             )
         cur.execute(
-            "UPDATE chess_highlights.jobs SET status='completed',progress=100,progress_message='Хайлайт готов',result_bucket_path=%s,result_url=%s,completed_at=now(),updated_at=now() WHERE id=%s",
+            "UPDATE chess_highlights.jobs SET status='completed',progress=100,progress_message='Хайлайт готов',result_bucket_path=%s,result_url=%s,music_base64=NULL,completed_at=now(),updated_at=now() WHERE id=%s",
             (key, url, job_id)
         )
 
