@@ -697,8 +697,8 @@ def groq_music_timing_plan(beats, records, hero_ply, last_ply, lyrics=None):
         "task": "Create a music-editing timeline that synchronizes chess moves with the song's actual beats and lyrics.",
         "constraints": [
             "Return one beat_index for every ply, in strictly increasing order.",
-            "Normal consecutive move starts must be at least 0.55 seconds apart so every quiet move can land on a smaller rhythmic subdivision.",
-            "Leave at least 3.2 seconds after the hero move starts before the next move.",
+            "Every move, including the hero move, must land on a nearby beat. Keep consecutive move starts between 0.55 and 1.45 seconds apart; never create a dramatic empty pause before the hero.",
+            "Do not add a special pause before or after the hero move. The hero move itself is the musical climax.",
             "Choose beats close to meaningful lyric words or phrase starts when possible; use the lyric meaning and vocal emphasis to reinforce the chess event, but never invent lyrics.",
             "Prefer strong musical accents for captures, checks and excellent moves. Put the hero move on one of the strongest suitable accents, ideally with a lyric phrase that reinforces the tactic or climax.",
             "Do not force every move onto a lyric; prioritize beat alignment and natural visual pacing.",
@@ -738,8 +738,7 @@ def groq_music_timing_plan(beats, records, hero_ply, last_ply, lyrics=None):
         if any(p not in beat_by_ply for p in expected):
             raise ValueError("Groq timing plan is incomplete")
         times = [beats[beat_by_ply[p]]["time"] for p in expected]
-        if any(b - a < (3.2 if expected[i] == hero_ply else 0.55)
-               for i, (a, b) in enumerate(zip(times, times[1:]))):
+        if any((b - a < 0.55 or b - a > 1.45) for a, b in zip(times, times[1:])):
             raise ValueError("Groq timing plan does not leave enough animation time between moves")
         plan = {ply: beats[beat_by_ply[ply]]["time"] for ply in expected}
         log.info("Groq aligned %d chess moves with beat events and %d lyric tokens using %s",
@@ -761,30 +760,35 @@ def build_music_timing_plan(audio_path, game, moments, records):
     if len(beats) < last_ply:
         log.warning("Not enough detected beat events (%d) for %d moves; retaining natural animation timing",
                     len(beats), last_ply)
-        return None
+        return None, 0.0
     plan = groq_music_timing_plan(beats, records, hero_ply, last_ply, lyrics=lyrics)
     if plan:
-        return plan
+        # Trim the track to the first move's selected beat; keep all planned
+        # move timestamps relative to this exact audio excerpt.
+        audio_start = float(plan[1])
+        return {ply: max(0.0, timestamp - audio_start) for ply, timestamp in plan.items()}, audio_start
     # Fallback: schedule each move on a real onset, leaving room for its animation.
     chosen = []
     cursor_time = -0.5
     cursor_index = -1
     for ply in range(1, last_ply + 1):
-        gap = 3.2 if ply == hero_ply + 1 else 0.55
+        gap = 0.55
         eligible = [i for i, beat in enumerate(beats)
                     if i > cursor_index and beat["time"] >= cursor_time + gap]
         if not eligible:
             return None
         if ply == hero_ply:
-            target = cursor_time + 1.3
-            window = [i for i in eligible if beats[i]["time"] <= target + 5.0]
+            target = cursor_time + 0.9
+            window = [i for i in eligible if beats[i]["time"] <= target + 0.55]
             index = max(window or eligible, key=lambda i: beats[i]["strength"])
         else:
             index = eligible[0]
         chosen.append((ply, index))
         cursor_index = index
         cursor_time = beats[index]["time"]
-    return {ply: beats[index]["time"] for ply, index in chosen}
+    absolute_plan = {ply: beats[index]["time"] for ply, index in chosen}
+    audio_start = float(absolute_plan[1])
+    return {ply: max(0.0, timestamp - audio_start) for ply, timestamp in absolute_plan.items()}, audio_start
 
 def render_video(game, moments, records, workdir, job_id, timing_plan=None):
     moves = list(game.mainline_moves())
@@ -840,7 +844,7 @@ def render_video(game, moments, records, workdir, job_id, timing_plan=None):
                            and before.piece_at(move.to_square).color != before.turn)
 
         # Faster lead-in; reserve the slower, more expressive animation for the climax.
-        steps = 20 if is_hero else 5
+        steps = 26 if is_hero else 5
         # A brief, understated cue shows only the destination square.
         tf, tr = chess.square_file(move.to_square), chess.square_rank(move.to_square)
         preview_svg = chess.svg.board(before, size=720, coordinates=False,
@@ -1020,6 +1024,7 @@ def process(job):
         music_data = job.get("music_base64")
         music_url = job.get("music_url")
         timing_plan = None
+        music_start = 0.0
         audio_path = None
         if music_data or music_url:
             update_job(job_id, progress=68, progress_message="Анализируем биты и музыкальные акценты")
@@ -1030,15 +1035,16 @@ def process(job):
                 else:
                     with open(audio_path, "wb") as audio_file:
                         audio_file.write(__import__("base64").b64decode(music_data))
-                timing_plan = build_music_timing_plan(audio_path, game, moments, records)
+                timing_plan, music_start = build_music_timing_plan(audio_path, game, moments, records)
             except Exception as exc:
                 log.warning("Music timing analysis failed; rendering with natural timing: %s", exc)
                 timing_plan = None
+                music_start = 0.0
         video = render_video(game, moments, records, workdir, job_id, timing_plan=timing_plan)
         if audio_path:
             update_job(job_id, progress=76, progress_message="Синхронизируем видео с музыкой")
             try:
-                video = add_music_track(video, audio_path, workdir, start_override=0.0)
+                video = add_music_track(video, audio_path, workdir, start_override=music_start)
             finally:
                 if music_url:
                     delete_music_blob(music_url)
