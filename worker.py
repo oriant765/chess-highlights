@@ -154,8 +154,8 @@ def choose_player_color(game, github_login=None):
 def apimira_select_moments(candidates, max_picks=1):
     """Choose contextual story moments from Stockfish-vetted player moves."""
     api_key = os.getenv("APIMIRA_API_KEY")
-    if not api_key or len(candidates) < 2:
-        log.warning("ApiMira selection skipped: missing key or too few candidates")
+    if not api_key or not candidates:
+        log.warning("ApiMira selection skipped: missing key or no eligible candidates")
         return None
     model = os.getenv("APIMIRA_MODEL", "openai/gpt-5.4-mini")
     system_prompt = """
@@ -322,16 +322,10 @@ def choose_moments(game, engine, player_color=chess.WHITE):
         if r["is_brilliant"] or r["loss"] <= 0.35 or r["is_check"] or
            r["is_capture"] or r["is_best_move"]
     ]
-    # Prefer the start of a verified tactical combination over a generic
-    # contextual pick from the language model.
-    tactical_checks = [
-        r for r in candidates
-        if r.get("is_tactical_best") and r["is_check"] and r["future_material_gain"] >= 3.0
-    ]
-    if tactical_checks:
-        selected = [max(tactical_checks, key=lambda r: (r["future_material_gain"], -r["ply"]))]
-    else:
-        selected = apimira_select_moments(candidates, max_picks=1) if candidates else None
+    # ApiMira must compare every eligible candidate, including verified
+    # tactical combinations, so the contextual editor remains the single
+    # source of the hero-moment selection.
+    selected = apimira_select_moments(candidates, max_picks=1) if candidates else None
     if selected is None:
         fallback = [
             r for r in candidates
