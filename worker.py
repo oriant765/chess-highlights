@@ -577,7 +577,164 @@ def cinematic_impact_frames(frame):
         frames.append(combined.convert("RGB"))
     return frames
 
-def render_video(game, moments, records, workdir, job_id):
+
+
+def detect_music_beats(audio_path):
+    """Extract beat-like onset peaks from the uploaded track without third-party DSP packages."""
+    import array, statistics
+    probe = subprocess.run([
+        "ffmpeg", "-v", "error", "-i", audio_path, "-t", "150",
+        "-f", "f32le", "-ac", "1", "-ar", "11025", "pipe:1"
+    ], check=True, capture_output=True)
+    samples = array.array("f")
+    samples.frombytes(probe.stdout[:len(probe.stdout) - (len(probe.stdout) % 4)])
+    if len(samples) < 11025:
+        return []
+    rate = 11025
+    block = 1102  # approximately 100 ms
+    energy = []
+    for offset in range(0, len(samples) - block, block):
+        chunk = samples[offset:offset + block]
+        energy.append(sum(float(x) * float(x) for x in chunk) / block)
+    if len(energy) < 8:
+        return []
+    novelty = [0.0] + [max(0.0, energy[i] - energy[i-1]) for i in range(1, len(energy))]
+    baseline = statistics.median(novelty)
+    deviations = [abs(x - baseline) for x in novelty]
+    threshold = baseline + max(0.000002, statistics.median(deviations) * 1.35)
+    peaks = []
+    min_gap = 3  # 300 ms
+    for i in range(1, len(novelty) - 1):
+        if novelty[i] >= threshold and novelty[i] >= novelty[i-1] and novelty[i] > novelty[i+1]:
+            if peaks and i - peaks[-1]["block"] < min_gap:
+                if novelty[i] > peaks[-1]["strength"]:
+                    peaks[-1] = {"block": i, "time": i * block / rate, "strength": novelty[i]}
+            else:
+                peaks.append({"block": i, "time": i * block / rate, "strength": novelty[i]})
+    if len(peaks) < 5:
+        # Conservative fallback: use the strongest local energy changes.
+        ranked = sorted(range(1, len(novelty)-1), key=lambda i: novelty[i], reverse=True)
+        for i in ranked:
+            if novelty[i] <= 0:
+                break
+            if all(abs(i - p["block"]) >= 4 for p in peaks):
+                peaks.append({"block": i, "time": i * block / rate, "strength": novelty[i]})
+            if len(peaks) >= 80:
+                break
+        peaks.sort(key=lambda p: p["time"])
+    if not peaks:
+        return []
+    strongest = max(p["strength"] for p in peaks) or 1.0
+    return [{"time": round(p["time"], 3), "strength": round(p["strength"] / strongest, 3)}
+            for p in peaks[:160]]
+
+
+def grok_music_timing_plan(beats, records, hero_ply, last_ply):
+    """Ask Grok to map chess events onto measured beat timestamps; audio itself is not sent to Grok."""
+    api_key = os.getenv("XAI_API_KEY")
+    if not api_key or len(beats) < max(4, last_ply // 2):
+        return None
+    model = os.getenv("XAI_MUSIC_MODEL", "grok-4.7")
+    moves = [{
+        "ply": r["ply"], "move": r["san"], "side": r["side"],
+        "quality": r["classification"], "symbol": r["symbol"],
+        "is_check": r["is_check"], "is_capture": r["is_capture"],
+        "is_best": r["is_brilliant"] or r["quality"] == "best",
+        "is_hero": r["ply"] == hero_ply,
+    } for r in records if r["ply"] <= last_ply]
+    prompt = {
+        "task": "Map the listed chess moves to the supplied measured music beat events.",
+        "constraints": [
+            "Return one beat_index for every ply, in strictly increasing order.",
+            "A move should start on a beat; avoid uniform intervals when stronger or more meaningful beats are available.",
+            "Place the hero move so its visual impact lands on the strongest suitable beat. The hero animation's impact begins about 1.7 seconds after its start, so schedule its start 1.7 seconds before that beat when possible.",
+            "Use stronger beats for captures, checks, excellent moves and especially the hero.",
+            "Do not invent beat timestamps or chess moves.",
+            "Return JSON only: {\"moves\":[{\"ply\":1,\"beat_index\":0}]}."
+        ],
+        "hero_ply": hero_ply,
+        "moves": moves,
+        "beats": [{"beat_index": i, **b} for i, b in enumerate(beats)]
+    }
+    try:
+        response = requests.post(
+            "https://api.x.ai/v1/responses",
+            headers={"Authorization": "Bearer " + api_key, "Content-Type": "application/json"},
+            json={
+                "model": model,
+                "input": [
+                    {"role": "system", "content": "You are a precise music-video timing editor. Follow the constraints exactly."},
+                    {"role": "user", "content": json.dumps(prompt, ensure_ascii=False)}
+                ],
+                "temperature": 0.1,
+                "max_output_tokens": 2500,
+                "store": False
+            },
+            timeout=75
+        )
+        response.raise_for_status()
+        data = response.json()
+        chunks = []
+        for item in data.get("output", []):
+            for part in item.get("content", []):
+                if part.get("type") == "output_text":
+                    chunks.append(part.get("text", ""))
+        raw = "\n".join(chunks)
+        match = __import__("re").search(r"\{[\s\S]*\}", raw)
+        if not match:
+            raise ValueError("Grok returned no JSON timing plan")
+        planned = json.loads(match.group(0)).get("moves", [])
+        beat_by_ply = {}
+        for item in planned:
+            ply, beat_index = item.get("ply"), item.get("beat_index")
+            if isinstance(ply, int) and isinstance(beat_index, int) and 0 <= beat_index < len(beats):
+                beat_by_ply[ply] = beat_index
+        expected = list(range(1, last_ply + 1))
+        if any(p not in beat_by_ply for p in expected):
+            raise ValueError("Grok timing plan is incomplete")
+        indices = [beat_by_ply[p] for p in expected]
+        if any(b <= a for a, b in zip(indices, indices[1:])):
+            raise ValueError("Grok timing plan is not strictly increasing")
+        plan = {ply: beats[beat_by_ply[ply]]["time"] for ply in expected}
+        log.info("Grok mapped %d chess moves to detected beats using %s", len(plan), model)
+        return plan
+    except Exception as exc:
+        log.warning("Grok timing plan unavailable; using beat-based fallback: %s", exc)
+        return None
+
+
+def build_music_timing_plan(audio_path, game, moments, records):
+    hero_ply = moments[0]["ply"]
+    last_ply = min(len(list(game.mainline_moves())), hero_ply + 4)
+    beats = detect_music_beats(audio_path)
+    if len(beats) < last_ply:
+        log.warning("Not enough detected beat events (%d) for %d moves; retaining natural animation timing",
+                    len(beats), last_ply)
+        return None
+    plan = grok_music_timing_plan(beats, records, hero_ply, last_ply)
+    if plan:
+        return plan
+    # Fallback: spread moves over actual detected beats, with extra weight on strong accents.
+    chosen = []
+    cursor = -1
+    for ply in range(1, last_ply + 1):
+        remaining = last_ply - ply
+        max_index = len(beats) - remaining - 1
+        if ply == hero_ply:
+            target_time = beats[min(len(beats)-1, max(0, ply * 2 - 1))]["time"]
+            candidates = range(cursor + 1, max_index + 1)
+            index = max(candidates, key=lambda i: beats[i]["strength"] - abs(beats[i]["time"] - target_time) * 0.04)
+        else:
+            index = min(max_index, cursor + 2)
+            if index <= cursor:
+                index = cursor + 1
+        chosen.append((ply, index))
+        cursor = index
+    return {ply: beats[index]["time"] for ply, index in chosen}
+
+
+
+def render_video(game, moments, records, workdir, job_id, timing_plan=None):
     moves = list(game.mainline_moves())
     if not moments:
         raise ValueError("Не удалось найти главный момент для создания видео.")
@@ -611,6 +768,15 @@ def render_video(game, moments, records, workdir, job_id):
 
     for ply, move in enumerate(moves[:last_ply], start=1):
         before = board.copy()
+        if timing_plan and ply in timing_plan:
+            target_frame = max(0, int(round(float(timing_plan[ply]) * 12)))
+            if idx < target_frame:
+                hold_svg = chess.svg.board(before, size=720, coordinates=False,
+                    colors={"square light": "#e9edf2", "square dark": "#687789", "margin": "#10151d"})
+                hold_frame = Image.open(io.BytesIO(cairosvg.svg2png(
+                    bytestring=hold_svg.encode(), output_width=720, output_height=720
+                ))).convert("RGB")
+                save_frame(hold_frame, target_frame - idx)
         san = board.san(move)
         board.push(move)
         after = board.copy()
@@ -740,7 +906,7 @@ def delete_music_blob(url):
         log.warning("Could not delete temporary audio blob: %s", exc)
 
 
-def add_music_track(video_path, audio_path, workdir):
+def add_music_track(video_path, audio_path, workdir, start_override=None):
     """Select the loudest continuous excerpt that fits the highlight, then mux it."""
     import array
     probe = subprocess.run(["ffmpeg", "-v", "error", "-i", audio_path, "-f", "f32le", "-ac", "1", "-ar", "11025", "pipe:1"], check=True, capture_output=True)
@@ -752,8 +918,8 @@ def add_music_track(video_path, audio_path, workdir):
     video_duration = float(duration_result.stdout.strip())
     sample_rate = 11025
     track_duration = len(samples) / sample_rate
-    start = 0.0
-    if track_duration > video_duration:
+    start = max(0.0, min(float(start_override), max(0.0, track_duration - 0.1))) if start_override is not None else 0.0
+    if start_override is None and track_duration > video_duration:
         block_size = sample_rate // 2
         block_energy = []
         for offset in range(0, len(samples), block_size):
@@ -799,11 +965,12 @@ def process(job):
         moments, records = choose_moments(game, engine, player_color)
     update_job(job_id, progress=60, progress_message="Монтируем лучшие эпизоды партии")
     with tempfile.TemporaryDirectory() as workdir:
-        video = render_video(game, moments, records, workdir, job_id)
         music_data = job.get("music_base64")
         music_url = job.get("music_url")
+        timing_plan = None
+        audio_path = None
         if music_data or music_url:
-            update_job(job_id, progress=76, progress_message="Подбираем музыкальный фрагмент")
+            update_job(job_id, progress=68, progress_message="Анализируем биты и музыкальные акценты")
             audio_path = os.path.join(workdir, "uploaded_music")
             try:
                 if music_url:
@@ -811,7 +978,15 @@ def process(job):
                 else:
                     with open(audio_path, "wb") as audio_file:
                         audio_file.write(__import__("base64").b64decode(music_data))
-                video = add_music_track(video, audio_path, workdir)
+                timing_plan = build_music_timing_plan(audio_path, game, moments, records)
+            except Exception as exc:
+                log.warning("Music timing analysis failed; rendering with natural timing: %s", exc)
+                timing_plan = None
+        video = render_video(game, moments, records, workdir, job_id, timing_plan=timing_plan)
+        if audio_path:
+            update_job(job_id, progress=76, progress_message="Синхронизируем видео с музыкой")
+            try:
+                video = add_music_track(video, audio_path, workdir, start_override=0.0)
             finally:
                 if music_url:
                     delete_music_blob(music_url)
