@@ -347,8 +347,7 @@ def choose_moments(game, engine, player_color=chess.WHITE):
         selected = selected[:1]
 
     # A video has one climax, so only that exact move may carry the !! marker.
-    selected_ids = {id(x) for x in selected[:1]}    selected = [r for r in player_records if id(r) in selected_ids]
-    hero_id = id(selected[0]) if selected else None
+    selected_ids = {id(x) for x in selected[:1]}    selected = [r for r in player_records if id(r) in selected_ids]    hero_id = id(selected[0]) if selected else None
     for record in records:
         if id(record) == hero_id and (record.get("is_tactical_best") or record.get("is_brilliant")):
             record["is_brilliant"] = True
@@ -697,8 +696,7 @@ def detect_music_beats(audio_path):
     # refractory interval. This still catches syncopation and half-time accents.
     if len(selected) < 5:
         selected = []
-        min_separation = int(0.26 * rate / hop)
-        for idx, strength in sorted(peaks, key=lambda item: item[1], reverse=True):
+        min_separation = int(0.26 * rate / hop)        for idx, strength in sorted(peaks, key=lambda item: item[1], reverse=True):
             if all(abs(idx - old_idx) >= min_separation for old_idx, _ in selected):
                 selected.append((float(times[idx]), strength))
         selected.sort(key=lambda item: item[0])
@@ -716,7 +714,7 @@ def detect_music_beats(audio_path):
             collapsed.append((beat_time, strength))
     strongest = max((item[1] for item in collapsed), default=1.0) or 1.0
     result = [{"time": round(t, 3), "strength": round(min(1.0, s / strongest), 3)}
-              for t, s in collapsed[:1800]]    log.info("Detected %d beat candidates; estimated tempo %.1f BPM",
+              for t, s in collapsed[:6000]]    log.info("Detected %d beat candidates; estimated tempo %.1f BPM",
              len(result), 60.0 / (best_lag * hop / rate) if best_lag else 0.0)
     return result
 
@@ -836,7 +834,7 @@ def detect_music_highlights(audio_path, beats, lyrics=None):
 
     chosen = []
     for item in sorted(candidates, key=lambda x: x["score"], reverse=True):
-        if all(abs(item["start"] - other["start"]) >= 2.5 for other in chosen):
+        if all(abs(item["start"] - other["start"]) >= 5.0 for other in chosen):
             chosen.append(item)
         if len(chosen) >= 12:
             break
@@ -875,6 +873,21 @@ def groq_music_timing_plan(beats, records, hero_ply, last_ply, lyrics=None, musi
             lyric_seen.add(key)
             lyric_context.append(item)
 
+    # Send the planner beats around each globally ranked climax candidate and
+    # enough preceding audio for the chess lead-in, retaining original indices.
+    lead_in_seconds = min(120.0, max(0.0, (hero_ply - 1) * 1.65))
+    planner_beat_indices = {
+        i for i, beat in enumerate(beats)
+        if any(
+            float(section.get("start", 0)) - lead_in_seconds <= beat["time"]
+            <= float(section.get("end", 0)) + 8.0
+            for section in top_sections
+        )
+    }
+    planner_beats = [
+        {"beat_index": i, **beats[i]} for i in sorted(planner_beat_indices)
+    ]
+
     prompt = {
         "task": "Analyze the ENTIRE song from beginning to end, choose its single strongest musical climax using beat intensity, builds/drops and timestamped lyrics, then build the chess edit around that exact timestamp.",
         "constraints": [
@@ -893,7 +906,7 @@ def groq_music_timing_plan(beats, records, hero_ply, last_ply, lyrics=None, musi
         ],
         "hero_ply": hero_ply,
         "moves": moves,
-        "beats": [{"beat_index": i, **b} for i, b in enumerate(beats)],
+        "beats": planner_beats,
         "timestamped_lyrics": lyric_context[:500],
         "music_sections": top_sections
     }
@@ -955,26 +968,58 @@ def build_music_timing_plan(audio_path, game, moments, records):
         # move timestamps relative to this exact audio excerpt.
         audio_start = float(plan[1])
         return {ply: max(0.0, timestamp - audio_start) for ply, timestamp in plan.items()}, audio_start
-    # Fallback: schedule each move on a real onset, leaving room for its animation.
-    chosen = []
-    cursor_time = -0.5
-    cursor_index = -1
-    for ply in range(1, last_ply + 1):
-        gap = 4.7 if ply == hero_ply + 1 else 0.95
-        eligible = [i for i, beat in enumerate(beats)
-                    if i > cursor_index and beat["time"] >= cursor_time + gap]
-        if not eligible:
-            return None, 0.0
-        if ply == hero_ply:
-            target = cursor_time + 1.25
-            window = [i for i in eligible if beats[i]["time"] <= target + 0.4]
-            index = max(window or eligible, key=lambda i: beats[i]["strength"])
+    # Fallback still anchors the hero to the strongest beat inside the best
+    # section found across the complete song, then builds earlier moves backwards.
+    if not music_sections:
+        log.warning("No full-song climax sections were available for fallback timing")
+        return None, 0.0
+    best_section = max(music_sections, key=lambda item: item.get("score", 0.0))
+    section_start = float(best_section.get("start", 0.0))
+    section_end = float(best_section.get("end", section_start + 5.0))
+    hero_candidates = [
+        i for i, beat in enumerate(beats)
+        if section_start <= beat["time"] < section_end
+    ]
+    if not hero_candidates:
+        midpoint = (section_start + section_end) / 2.0
+        hero_candidates = [min(range(len(beats)), key=lambda i: abs(beats[i]["time"] - midpoint))]
+    hero_index = max(hero_candidates, key=lambda i: beats[i]["strength"])
+    chosen_by_ply = {hero_ply: hero_index}
+
+    cursor_index = hero_index
+    cursor_time = beats[hero_index]["time"]
+    for ply in range(hero_ply - 1, 0, -1):
+        window = [
+            i for i in range(cursor_index)
+            if cursor_time - 1.65 <= beats[i]["time"] <= cursor_time - 0.95
+        ]
+        if window:
+            index = max(window, key=lambda i: beats[i]["strength"])
         else:
-            index = eligible[0]
-        chosen.append((ply, index))
+            earlier = [i for i in range(cursor_index) if beats[i]["time"] <= cursor_time - 0.95]
+            if not earlier:
+                return None, 0.0
+            index = earlier[-1]
+        chosen_by_ply[ply] = index
         cursor_index = index
         cursor_time = beats[index]["time"]
-    absolute_plan = {ply: beats[index]["time"] for ply, index in chosen}
+
+    cursor_index = hero_index
+    cursor_time = beats[hero_index]["time"]
+    for ply in range(hero_ply + 1, last_ply + 1):
+        gap = 4.7 if ply == hero_ply + 1 else 0.95
+        eligible = [
+            i for i, beat in enumerate(beats)
+            if i > cursor_index and beat["time"] >= cursor_time + gap
+        ]
+        if not eligible:
+            return None, 0.0
+        index = eligible[0]
+        chosen_by_ply[ply] = index
+        cursor_index = index
+        cursor_time = beats[index]["time"]
+
+    absolute_plan = {ply: beats[index]["time"] for ply, index in chosen_by_ply.items()}
     audio_start = float(absolute_plan[1])
     return {ply: max(0.0, timestamp - audio_start) for ply, timestamp in absolute_plan.items()}, audio_start
 
@@ -1047,8 +1092,7 @@ def render_video(game, moments, records, workdir, job_id, timing_plan=None):
             save_frame(frame)
 
         # After every move, show the move's quality symbol. On the climax,
-        # identify only the queen involved in the tactic and the checked king.
-        if is_combo_payoff:
+        # identify only the queen involved in the tactic and the checked king.        if is_combo_payoff:
             # The combination's payoff gets its own impact: the queen is captured.
             payoff_frame = board_frame(after.fen(), move.uci(), ply, total, san, quality,
                                         1, 1, True, 1.0, threat_squares=None)
