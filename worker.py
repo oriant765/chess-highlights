@@ -347,8 +347,7 @@ def choose_moments(game, engine, player_color=chess.WHITE):
         selected = selected[:1]
 
     # A video has one climax, so only that exact move may carry the !! marker.
-    selected_ids = {id(x) for x in selected[:1]}
-    selected = [r for r in player_records if id(r) in selected_ids]
+    selected_ids = {id(x) for x in selected[:1]}    selected = [r for r in player_records if id(r) in selected_ids]
     hero_id = id(selected[0]) if selected else None
     for record in records:
         if id(record) == hero_id and (record.get("is_tactical_best") or record.get("is_brilliant")):
@@ -584,7 +583,7 @@ def detect_music_beats(audio_path):
     import numpy as np
 
     probe = subprocess.run([
-        "ffmpeg", "-v", "error", "-i", audio_path, "-t", "150",
+        "ffmpeg", "-v", "error", "-i", audio_path,
         "-f", "f32le", "-ac", "1", "-ar", "22050", "pipe:1"
     ], check=True, capture_output=True)
     samples = np.frombuffer(probe.stdout, dtype="<f4").astype(np.float32, copy=False)
@@ -602,18 +601,38 @@ def detect_music_beats(audio_path):
     rate, frame_size, hop = 22050, 2048, 256
     if samples.size < frame_size:
         return []
-    frames = np.lib.stride_tricks.sliding_window_view(samples, frame_size)[::hop]
+    # Process the complete song in small FFT batches. This avoids allocating a
+    # multi-minute frames x FFT matrix while preserving one global spectral profile.
+    frame_count = 1 + (samples.size - frame_size) // hop
+    chunk_frames = max(1, int(20 * rate / hop))
     window = np.hanning(frame_size).astype(np.float32)
-    spectrum = np.abs(np.fft.rfft(frames * window, axis=1)).astype(np.float32)
-
-    # Spectral whitening reduces sustained bass/harmonic bias; positive spectral
-    # differences emphasize drum hits, plucks and other actual onsets.
-    average = np.mean(spectrum, axis=0) + 1e-5
-    whitened = spectrum / np.power(average, 0.65)
-    flux = np.maximum(0.0, np.diff(whitened, axis=0)).sum(axis=1)
+    spectrum_sum = np.zeros(frame_size // 2 + 1, dtype=np.float64)
+    for start_frame in range(0, frame_count, chunk_frames):
+        end_frame = min(frame_count, start_frame + chunk_frames)
+        sample_start = start_frame * hop
+        sample_end = (end_frame - 1) * hop + frame_size
+        frames = np.lib.stride_tricks.sliding_window_view(
+            samples[sample_start:sample_end], frame_size
+        )[::hop][:end_frame - start_frame]
+        spectrum = np.abs(np.fft.rfft(frames * window, axis=1)).astype(np.float32)
+        spectrum_sum += np.sum(spectrum, axis=0, dtype=np.float64)
+    average = (spectrum_sum / max(1, frame_count)).astype(np.float32) + 1e-5
+    whitening = np.power(average, 0.65)
+    flux = np.zeros(frame_count, dtype=np.float32)
+    for start_frame in range(0, frame_count, chunk_frames):
+        end_frame = min(frame_count, start_frame + chunk_frames)
+        context_start = max(0, start_frame - 1)
+        sample_start = context_start * hop
+        sample_end = (end_frame - 1) * hop + frame_size
+        frames = np.lib.stride_tricks.sliding_window_view(
+            samples[sample_start:sample_end], frame_size
+        )[::hop][:end_frame - context_start]
+        spectrum = np.abs(np.fft.rfft(frames * window, axis=1)).astype(np.float32)
+        whitened = spectrum / whitening
+        differences = np.maximum(0.0, np.diff(whitened, axis=0)).sum(axis=1)
+        flux[start_frame:end_frame] = differences
     if flux.size < 20 or float(np.max(flux)) <= 1e-8:
         return []
-    flux = np.concatenate(([0.0], flux))
     # Smooth only a little: keep sharp attacks while suppressing isolated noise.
     flux = np.convolve(flux, np.asarray([0.2, 0.6, 0.2], dtype=np.float32), mode="same")
     times = np.arange(flux.size, dtype=np.float32) * hop / rate
@@ -697,8 +716,7 @@ def detect_music_beats(audio_path):
             collapsed.append((beat_time, strength))
     strongest = max((item[1] for item in collapsed), default=1.0) or 1.0
     result = [{"time": round(t, 3), "strength": round(min(1.0, s / strongest), 3)}
-              for t, s in collapsed[:300]]
-    log.info("Detected %d beat candidates; estimated tempo %.1f BPM",
+              for t, s in collapsed[:1800]]    log.info("Detected %d beat candidates; estimated tempo %.1f BPM",
              len(result), 60.0 / (best_lag * hop / rate) if best_lag else 0.0)
     return result
 
@@ -750,7 +768,7 @@ def transcribe_music_words(audio_path):
                     "end": round(float(segment.get("end", segment.get("start", 0))), 2)
                 })
     log.info("Groq Whisper transcribed %d timestamped lyric tokens", len(words))
-    return words[:700]
+    return words
 
 
 
@@ -759,7 +777,7 @@ def detect_music_highlights(audio_path, beats, lyrics=None):
     import numpy as np
 
     probe = subprocess.run([
-        "ffmpeg", "-v", "error", "-i", audio_path, "-t", "150",
+        "ffmpeg", "-v", "error", "-i", audio_path,
         "-f", "f32le", "-ac", "1", "-ar", "11025", "pipe:1"
     ], check=True, capture_output=True)
     samples = np.frombuffer(probe.stdout, dtype="<f4")
@@ -822,8 +840,10 @@ def detect_music_highlights(audio_path, beats, lyrics=None):
             chosen.append(item)
         if len(chosen) >= 12:
             break
-    chosen.sort(key=lambda x: x["start"])
-    log.info("Ranked %d distinct musical highlight sections from energy, beats and vocals", len(chosen))
+    # Keep the globally strongest sections in score order. The planner must
+    # compare the whole song, not only early timestamps.
+    chosen.sort(key=lambda x: x["score"], reverse=True)
+    log.info("Ranked %d distinct musical highlight sections across the full song", len(chosen))
     return chosen
 
 def groq_music_timing_plan(beats, records, hero_ply, last_ply, lyrics=None, music_sections=None):
@@ -839,14 +859,32 @@ def groq_music_timing_plan(beats, records, hero_ply, last_ply, lyrics=None, musi
         "is_best": r["is_brilliant"] or r["quality"] == "best",
         "is_hero": r["ply"] == hero_ply,
     } for r in records if r["ply"] <= last_ply]
+    top_sections = sorted(music_sections or [], key=lambda x: x.get("score", 0), reverse=True)[:12]
+    relevant_lyrics = []
+    for section in top_sections:
+        section_start = max(0.0, float(section.get("start", 0)) - 2.0)
+        section_end = float(section.get("end", section_start)) + 2.0
+        relevant_lyrics.extend(
+            item for item in (lyrics or [])
+            if section_start <= float(item.get("start", -1)) <= section_end
+        )
+    lyric_seen, lyric_context = set(), []
+    for item in sorted(relevant_lyrics, key=lambda x: x.get("start", 0)):
+        key = (item.get("start"), item.get("word"))
+        if key not in lyric_seen:
+            lyric_seen.add(key)
+            lyric_context.append(item)
+
     prompt = {
-        "task": "Create a music-editing timeline that synchronizes chess moves with the song's strongest musical highlights, actual beats and lyrics.",
+        "task": "Analyze the ENTIRE song from beginning to end, choose its single strongest musical climax using beat intensity, builds/drops and timestamped lyrics, then build the chess edit around that exact timestamp.",
         "constraints": [
             "Return one beat_index for every ply, in strictly increasing order.",
             "Every move, including the hero move, must land on a nearby beat. Keep ordinary consecutive move starts between 0.95 and 1.65 seconds apart so the animation and 0.42-second badge hold finish before the next move; never create a dramatic empty pause before the hero.",
             "Do not add a special pause before the hero move: place it within 0.95–1.65 seconds after the previous move. Leave at least 4.7 seconds after the hero starts for its full animation, impact and badge hold.",
-            "First inspect the ranked music_sections: they are five-second song windows scored from musical energy, beat accents and vocal activity. Prefer placing the hero move at the beginning of a top-ranked climax/drop/chorus section, on a strong measured beat; do not choose a section solely because it is loud if its lyrics or musical build do not fit.",
-            "Use timestamped lyric words and phrase starts as semantic cues: match a lyric about victory, power, danger, turning points or impact to the chess climax when the actual words support it. Never invent or paraphrase lyrics as if they were present.",
+            "The ranked music_sections cover the COMPLETE uploaded song. Compare sections across the entire duration and select exactly one best climax/drop/chorus. Do not default to the first loud section or an early beat.",
+            "Place the hero chess move on the strongest suitable measured beat inside the selected best section, preferably at its most expressive beat/vocal phrase. The hero timestamp must correspond to that section's actual timestamp in the original song.",
+            "Use timestamped lyric words and phrase starts from the selected section as semantic cues. Consider lyrics across the whole song, not only its opening. Never invent lyrics.",
+            "Schedule all moves before the hero backwards from the chosen climax timestamp, using earlier beats as a rhythmic build-up. Ordinary moves use lighter beats; captures and checks use stronger accents. The first move must occur before the hero so the audio excerpt contains the lead-in.",
             "For ordinary moves, use lighter rhythmic beats; for captures/checks use stronger accents; reserve the strongest suitable beat and vocal phrase for the hero move.",
             "Prefer strong musical accents for captures, checks and excellent moves. Put the hero move on one of the strongest suitable accents, ideally with a lyric phrase that reinforces the tactic or climax.",
             "Do not force every move onto a lyric; prioritize beat alignment and natural visual pacing.",
@@ -856,8 +894,8 @@ def groq_music_timing_plan(beats, records, hero_ply, last_ply, lyrics=None, musi
         "hero_ply": hero_ply,
         "moves": moves,
         "beats": [{"beat_index": i, **b} for i, b in enumerate(beats)],
-        "timestamped_lyrics": (lyrics or [])[:500],
-        "music_sections": (music_sections or [])[:12]
+        "timestamped_lyrics": lyric_context[:500],
+        "music_sections": top_sections
     }
     try:
         response = requests.post(
@@ -1047,8 +1085,7 @@ def render_video(game, moments, records, workdir, job_id, timing_plan=None):
     # Hold the last shown position briefly after the short post-highlight context.
     if last_ply:
         final_record = record_by_ply[last_ply]
-        save_frame(board_frame(
-            board.fen(), moves[last_ply-1].uci(), last_ply, total, "",
+        save_frame(board_frame(            board.fen(), moves[last_ply-1].uci(), last_ply, total, "",
             (final_record["classification"], final_record["symbol"], final_record["quality"]),
             1, 1, False
         ), 8)
