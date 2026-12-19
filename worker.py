@@ -522,6 +522,13 @@ def animated_move_frames(board_before, move, board_after, steps=8):
         x = start_xy[0] + (end_xy[0]-start_xy[0])*eased
         y = start_xy[1] + (end_xy[1]-start_xy[1])*eased
         frame = base.copy()
+        # The destination tint fades smoothly as the moving piece arrives.
+        cue_alpha = int(72 * max(0.0, 1.0 - eased))
+        if cue_alpha:
+            cue_layer = Image.new("RGBA", (720, 720), (0, 0, 0, 0))
+            cue_draw = ImageDraw.Draw(cue_layer)
+            cue_draw.rectangle((tf*90, (7-tr)*90, (tf+1)*90, (8-tr)*90), fill=(35, 205, 132, cue_alpha))
+            frame = Image.alpha_composite(frame, cue_layer)
         frame.alpha_composite(piece_png, (int(x-45), int(y-45)))
         frames.append(frame.convert("RGB"))
     return frames
@@ -610,15 +617,36 @@ def render_video(game, moments, records, workdir, job_id):
         record = record_by_ply[ply]
         quality = (record["classification"], record["symbol"], record["quality"])
         is_hero = ply == hero_ply
+        is_combo_payoff = (ply == hero_ply + 2 and before.piece_at(move.to_square) is not None
+                           and before.piece_at(move.to_square).piece_type == chess.QUEEN
+                           and before.piece_at(move.to_square).color != before.turn)
 
         # Faster lead-in; reserve the slower, more expressive animation for the climax.
         steps = 20 if is_hero else 8
+        # A brief, understated cue shows only the destination square.
+        tf, tr = chess.square_file(move.to_square), chess.square_rank(move.to_square)
+        preview_svg = chess.svg.board(before, size=720, coordinates=False,
+            colors={"square light": "#e9edf2", "square dark": "#687789", "margin": "#10151d"})
+        preview = Image.open(io.BytesIO(cairosvg.svg2png(bytestring=preview_svg.encode(), output_width=720, output_height=720))).convert("RGBA")
+        cue_layer = Image.new("RGBA", (720, 720), (0, 0, 0, 0))
+        cue_draw = ImageDraw.Draw(cue_layer)
+        cue_draw.rectangle((tf*90, (7-tr)*90, (tf+1)*90, (8-tr)*90), fill=(35, 205, 132, 72))
+        preview = Image.alpha_composite(preview, cue_layer)
+        save_frame(preview.convert("RGB"), 1)
         for frame in animated_move_frames(before, move, after, steps=steps):
             save_frame(frame)
 
         # After every move, show the move's quality symbol. On the climax,
         # identify only the queen involved in the tactic and the checked king.
-        if is_hero:
+        if is_combo_payoff:
+            # The combination's payoff gets its own impact: the queen is captured.
+            payoff_frame = board_frame(after.fen(), move.uci(), ply, total, san, quality,
+                                        1, 1, True, 1.0, threat_squares=None)
+            save_frame(payoff_frame, 3)
+            for impact_frame in cinematic_impact_frames(payoff_frame):
+                save_frame(impact_frame)
+            save_frame(payoff_frame, 10)
+        elif is_hero:
             mover = before.turn
             threat_squares = [
                 sq for sq, piece in after.piece_map().items()
