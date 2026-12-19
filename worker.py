@@ -585,21 +585,20 @@ def render_video(game, moments, records, workdir, job_id):
         # Faster lead-in; reserve the slower, more expressive animation for the climax.
         steps = 20 if is_hero else 8
         # Show only the destination square before motion begins for every move.
-        if True:
-            target = move.to_square
-            pre = Image.new("RGBA", (720, 720), (0, 0, 0, 0))
-            pd = ImageDraw.Draw(pre)
-            tf, tr = chess.square_file(target), chess.square_rank(target)
-            pd.rectangle((tf*90, (7-tr)*90, (tf+1)*90, (8-tr)*90),
-                         fill=(35, 205, 132, 115))
-            preview = Image.alpha_composite(
-                Image.open(io.BytesIO(cairosvg.svg2png(
-                    bytestring=chess.svg.board(before, size=720, coordinates=False,
-                        colors={"square light": "#e9edf2", "square dark": "#687789", "margin": "#10151d"}).encode(),
-                    output_width=720, output_height=720
-                ))).convert("RGBA"), pre
-            )
-            save_frame(preview.convert("RGB"), 2)
+        target = move.to_square
+        pre = Image.new("RGBA", (720, 720), (0, 0, 0, 0))
+        pd = ImageDraw.Draw(pre)
+        tf, tr = chess.square_file(target), chess.square_rank(target)
+        pd.rectangle((tf*90, (7-tr)*90, (tf+1)*90, (8-tr)*90),
+                     fill=(35, 205, 132, 115))
+        preview = Image.alpha_composite(
+            Image.open(io.BytesIO(cairosvg.svg2png(
+                bytestring=chess.svg.board(before, size=720, coordinates=False,
+                    colors={"square light": "#e9edf2", "square dark": "#687789", "margin": "#10151d"}).encode(),
+                output_width=720, output_height=720
+            ))).convert("RGBA"), pre
+        )
+        save_frame(preview.convert("RGB"), 2)
         for frame in animated_move_frames(before, move, after, steps=steps):
             save_frame(frame)
 
