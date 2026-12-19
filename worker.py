@@ -401,7 +401,7 @@ def title_frame(title, subtitle, number):
     return canvas
 
 
-def board_frame(fen, move_uci, ply, total, san, quality, episode, episode_total, key_move, effect_strength=0.0):
+def board_frame(fen, move_uci, ply, total, san, quality, episode, episode_total, key_move, effect_strength=0.0, threat_squares=None):
     board = chess.Board(fen)
     move = chess.Move.from_uci(move_uci)
     # The board is edge-to-edge and square, like the supplied reference clips.
@@ -445,6 +445,23 @@ def board_frame(fen, move_uci, ply, total, san, quality, episode, episode_total,
                        outline=(66, 220, 178, max(24, alpha - ring*30)),
                        width=max(2, int(3 * effect_strength)))
         canvas = Image.alpha_composite(canvas, glow)
+
+        # During the climax, pulse a clear ring around enemy pieces that are now attacked.
+        if threat_squares:
+            threat_layer = Image.new("RGBA", (720, 720), (0, 0, 0, 0))
+            threat_draw = ImageDraw.Draw(threat_layer)
+            pulse = int(5 * effect_strength)
+            for square in threat_squares:
+                sx = int((chess.square_file(square) + 0.5) * 90)
+                sy = int((7 - chess.square_rank(square) + 0.5) * 90)
+                rr = 27 + pulse
+                threat_draw.ellipse((sx-rr, sy-rr, sx+rr, sy+rr),
+                                    outline=(255, 75, 105, int(145 + 90 * effect_strength)),
+                                    width=4 + int(2 * effect_strength))
+                threat_draw.ellipse((sx-rr-7, sy-rr-7, sx+rr+7, sy+rr+7),
+                                    outline=(255, 210, 220, int(65 + 80 * effect_strength)),
+                                    width=2)
+            canvas = Image.alpha_composite(canvas, threat_layer)
 
     draw = ImageDraw.Draw(canvas)
     # A compact evaluation marker sits beside the moved piece, not in a footer.
@@ -545,7 +562,11 @@ def render_video(game, moments, records, workdir, job_id):
         if is_hero:
             # One dramatic climax: move arrow, destination glow, pulse and subtle camera punch.
             for strength, repeats in [(0.25, 2), (0.55, 2), (0.9, 3), (1.0, 4), (0.7, 3)]:
-                frame = board_frame(after.fen(), move.uci(), ply, total, san, quality, 1, 1, True, strength)
+                mover = not after.turn
+                threat_squares = [sq for sq, piece in after.piece_map().items()
+                                  if piece.color != mover and after.attackers(mover, sq)]
+                frame = board_frame(after.fen(), move.uci(), ply, total, san, quality,
+                                    1, 1, True, strength, threat_squares=threat_squares)
                 if strength >= 0.9:
                     zoom = 1.035 if strength == 1.0 else 1.02
                     crop = int(720/zoom)
