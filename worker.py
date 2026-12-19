@@ -715,14 +715,18 @@ def add_music_track(video_path, audio_path, workdir):
     track_duration = len(samples) / sample_rate
     start = 0.0
     if track_duration > video_duration:
-        window = max(1, int(video_duration * sample_rate))
-        hop = max(1, sample_rate // 2)
-        best_energy, best_start = -1.0, 0
-        for offset in range(0, max(1, len(samples) - window + 1), hop):
-            end = min(len(samples), offset + window)
-            energy = sum(float(v) * float(v) for v in samples[offset:end]) / max(1, end-offset)
-            if energy > best_energy:
-                best_energy, best_start = energy, offset
+        block_size = sample_rate // 2
+        block_energy = []
+        for offset in range(0, len(samples), block_size):
+            block = samples[offset:offset + block_size]
+            block_energy.append(sum(float(v) * float(v) for v in block) / max(1, len(block)))
+        window_blocks = max(1, int(video_duration / 0.5))
+        rolling = sum(block_energy[:window_blocks])
+        best_energy, best_start = rolling, 0
+        for block_index in range(1, max(1, len(block_energy) - window_blocks + 1)):
+            rolling += block_energy[block_index + window_blocks - 1] - block_energy[block_index - 1]
+            if rolling > best_energy:
+                best_energy, best_start = rolling, block_index * block_size
         start = best_start / sample_rate
     output = os.path.join(workdir, "highlight_with_music.mp4")
     fade_out = max(0.0, video_duration - 1.2)
@@ -821,7 +825,7 @@ def main():
             try: process(job)
             except Exception as exc:
                 log.exception("Job %s failed",job["id"])
-                update_job(str(job["id"]),status="failed",error_message=str(exc)[:1000],progress_message="Ошибка обработки")
+                update_job(str(job["id"]),status="failed",error_message=str(exc)[:1000],progress_message="Ошибка обработки",music_base64=None)
         except Exception:
             log.exception("Worker loop error")
             time.sleep(5)
