@@ -22,6 +22,7 @@ export async function ensureAuthTables(sql: any) {
   await sql`CREATE INDEX IF NOT EXISTS chess_auth_sessions_user_id_idx ON chess_highlights.auth_sessions(user_id)`;
   await sql`CREATE INDEX IF NOT EXISTS chess_auth_sessions_expires_idx ON chess_highlights.auth_sessions(expires_at)`;
   await sql`ALTER TABLE chess_highlights.jobs ADD COLUMN IF NOT EXISTS user_id uuid`;
+  await sql`ALTER TABLE chess_highlights.jobs ADD COLUMN IF NOT EXISTS music_base64 text`;
 }
 
 export async function getChessUser(sql: any, token: string) {
