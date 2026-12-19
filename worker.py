@@ -816,7 +816,7 @@ def render_video(game, moments, records, workdir, job_id, timing_plan=None):
     opening = Image.open(io.BytesIO(cairosvg.svg2png(
         bytestring=opening_svg.encode(), output_width=720, output_height=720
     ))).convert("RGB")
-    save_frame(opening, 8)
+    save_frame(opening, 4)
 
     for ply, move in enumerate(moves[:last_ply], start=1):
         before = board.copy()
