@@ -406,7 +406,7 @@ def board_frame(fen, move_uci, ply, total, san, quality, episode, episode_total,
     move = chess.Move.from_uci(move_uci)
     # The board is edge-to-edge and square, like the supplied reference clips.
     svg = chess.svg.board(
-        board, size=720, coordinates=False, lastmove=move,
+        board, size=720, coordinates=False,
         colors={"square light": "#e9edf2", "square dark": "#687789",
                 "margin": "#10151d"}
     )
@@ -424,9 +424,6 @@ def board_frame(fen, move_uci, ply, total, san, quality, episode, episode_total,
         # Highlight the move with a calm teal/gold path and a soft destination halo.
         tint = Image.new("RGBA", (720, 720), (0, 0, 0, 0))
         td = ImageDraw.Draw(tint)
-        td.rectangle((source_file * 90, (7-source_rank) * 90,
-                      (source_file+1) * 90, (8-source_rank) * 90),
-                     fill=(56, 189, 248, int(34 + 34 * effect_strength)))
         td.rectangle((target_file * 90, (7-target_rank) * 90,
                       (target_file+1) * 90, (8-target_rank) * 90),
                      fill=(35, 205, 132, int(65 + 80 * effect_strength)))
@@ -525,21 +522,53 @@ def animated_move_frames(board_before, move, board_after, steps=8):
         x = start_xy[0] + (end_xy[0]-start_xy[0])*eased
         y = start_xy[1] + (end_xy[1]-start_xy[1])*eased
         frame = base.copy()
-        # The destination is signalled before the piece starts moving, then
-        # the highlight fades away as the piece arrives. Never mark the source.
-        alpha = int(105 * max(0.0, 1.0 - eased))
-        if alpha:
-            marker = Image.new("RGBA", (720, 720), (0, 0, 0, 0))
-            marker_draw = ImageDraw.Draw(marker)
-            marker_draw.rectangle(
-                (tf*90, (7-tr)*90, (tf+1)*90, (8-tr)*90),
-                fill=(35, 205, 132, alpha)
-            )
-            frame = Image.alpha_composite(frame, marker)
         frame.alpha_composite(piece_png, (int(x-45), int(y-45)))
         frames.append(frame.convert("RGB"))
     return frames
 
+
+def cinematic_impact_frames(frame):
+    """Flip the whole board, flash, and burst particles at the climax."""
+    import math
+    frames = []
+    base = frame.convert("RGBA")
+    cx = cy = 360
+    particles = [(i * 137.508 % 360, 90 + (i * 47) % 250, 3 + i % 5) for i in range(34)]
+    for i in range(20):
+        t = i / 19
+        angle = 360 * (1 - t) + 8 * (1 - t) ** 2
+        zoom = 1.0 + 0.16 * math.sin(t * math.pi)
+        w = int(720 * zoom)
+        spun = base.resize((w, w), Image.Resampling.BICUBIC).rotate(angle, resample=Image.Resampling.BICUBIC)
+        left = (w - 720) // 2
+        spun = spun.crop((left, left, left + 720, left + 720))
+        overlay = Image.new("RGBA", (720, 720), (0, 0, 0, 0))
+        d = ImageDraw.Draw(overlay)
+        ray_alpha = int(150 * (1 - t) + 20)
+        ray_outer = int(120 + 420 * t)
+        for j in range(28):
+            a = j * 2 * math.pi / 28
+            d.line((cx, cy, cx + math.cos(a) * ray_outer, cy + math.sin(a) * ray_outer), fill=(90, 225, 255, ray_alpha), width=2 + j % 3)
+        radius = int(25 + 390 * t)
+        ring_alpha = int(210 * (1 - t) ** 1.3)
+        d.ellipse((cx-radius, cy-radius, cx+radius, cy+radius), outline=(130, 245, 255, ring_alpha), width=max(2, int(10 * (1-t))))
+        for a_deg, distance, size in particles:
+            a = a_deg * math.pi / 180
+            travel = distance * t
+            px, py = cx + math.cos(a) * travel, cy + math.sin(a) * travel
+            alpha = int(255 * (1 - t))
+            if alpha > 0:
+                d.ellipse((px-size, py-size, px+size, py+size), fill=(150, 240, 255, alpha))
+        combined = Image.alpha_composite(spun, overlay)
+        if i in (2, 3):
+            combined = Image.alpha_composite(combined, Image.new("RGBA", (720, 720), (225, 250, 255, 105 if i == 2 else 55)))
+        shake = int((1 - t) * 10) if i < 12 else 0
+        if shake:
+            shifted = Image.new("RGBA", (720, 720), "#10151d")
+            shifted.alpha_composite(combined, (shake if i % 2 else -shake, -shake if i % 3 else shake))
+            combined = shifted
+        frames.append(combined.convert("RGB"))
+    return frames
 
 def render_video(game, moments, records, workdir, job_id):
     moves = list(game.mainline_moves())
@@ -584,21 +613,6 @@ def render_video(game, moments, records, workdir, job_id):
 
         # Faster lead-in; reserve the slower, more expressive animation for the climax.
         steps = 20 if is_hero else 8
-        # Show only the destination square before motion begins for every move.
-        target = move.to_square
-        pre = Image.new("RGBA", (720, 720), (0, 0, 0, 0))
-        pd = ImageDraw.Draw(pre)
-        tf, tr = chess.square_file(target), chess.square_rank(target)
-        pd.rectangle((tf*90, (7-tr)*90, (tf+1)*90, (8-tr)*90),
-                     fill=(35, 205, 132, 115))
-        preview = Image.alpha_composite(
-            Image.open(io.BytesIO(cairosvg.svg2png(
-                bytestring=chess.svg.board(before, size=720, coordinates=False,
-                    colors={"square light": "#e9edf2", "square dark": "#687789", "margin": "#10151d"}).encode(),
-                output_width=720, output_height=720
-            ))).convert("RGBA"), pre
-        )
-        save_frame(preview.convert("RGB"), 2)
         for frame in animated_move_frames(before, move, after, steps=steps):
             save_frame(frame)
 
@@ -612,20 +626,13 @@ def render_video(game, moments, records, workdir, job_id):
                 and piece.piece_type in (chess.QUEEN, chess.KING)
                 and after.attackers(mover, sq)
             ]
-            # Brief anticipation, impact, then a readable hold.
-            for strength, repeats in [(0.22, 2), (0.48, 3), (0.78, 3), (1.0, 7), (0.72, 4)]:
-                frame = board_frame(
-                    after.fen(), move.uci(), ply, total, san, quality,
-                    1, 1, True, strength, threat_squares=threat_squares
-                )
-                if strength >= 0.78:
-                    zoom = 1.02 if strength < 1.0 else 1.04
-                    crop = int(720 / zoom)
-                    left = (720 - crop) // 2
-                    frame = frame.crop((left, left, left + crop, left + crop)).resize(
-                        (720, 720), Image.Resampling.LANCZOS
-                    )
-                save_frame(frame, repeats)
+            # A full-screen cinematic impact replaces the slow square cue.
+            hero_frame = board_frame(after.fen(), move.uci(), ply, total, san, quality,
+                                     1, 1, True, 1.0, threat_squares=threat_squares)
+            save_frame(hero_frame, 3)
+            for impact_frame in cinematic_impact_frames(hero_frame):
+                save_frame(impact_frame)
+            save_frame(hero_frame, 9)
         else:
             frame = board_frame(
                 after.fen(), move.uci(), ply, total, san, quality,
