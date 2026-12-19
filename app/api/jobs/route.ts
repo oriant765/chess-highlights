@@ -9,12 +9,24 @@ export async function GET(request: NextRequest) {
     await ensureAuthTables(sql);
   await sql`ALTER TABLE chess_highlights.jobs ADD COLUMN IF NOT EXISTS music_base64 text`;
     await sql`ALTER TABLE chess_highlights.jobs ADD COLUMN IF NOT EXISTS music_url text`;
+    await sql`ALTER TABLE chess_highlights.jobs ADD COLUMN IF NOT EXISTS selected_ply integer`;
     const user = await getChessUser(sql, request.cookies.get(AUTH_COOKIE)?.value || "");
     if (!user) return NextResponse.json({ error: "Войди через GitHub." }, { status: 401 });
-    const jobs = await sql`SELECT id, source_type, source_url, status, progress, progress_message, error_message, result_url, created_at, started_at, completed_at
+    const jobs = await sql`SELECT id, source_type, source_url, status, progress, progress_message, error_message, result_url, selected_ply, created_at, started_at, completed_at
       FROM chess_highlights.jobs WHERE user_id = ${user.id}::uuid
       ORDER BY created_at DESC LIMIT 50`;
-    return NextResponse.json({ jobs });
+    const highlights = await sql`SELECT h.job_id, h.ply, h.san, h.evaluation_before, h.evaluation_after, h.swing, h.label
+      FROM chess_highlights.highlights h
+      JOIN chess_highlights.jobs j ON j.id = h.job_id
+      WHERE j.user_id = ${user.id}::uuid
+      ORDER BY h.job_id, h.ply`;
+    const byJob = new Map<string, any[]>();
+    for (const item of highlights) {
+      const key = String(item.job_id);
+      if (!byJob.has(key)) byJob.set(key, []);
+      byJob.get(key)!.push(item);
+    }
+    return NextResponse.json({ jobs: jobs.map(job => ({ ...job, highlights: byJob.get(String(job.id)) || [] })) });
   } catch (error) {
     console.error("List chess highlight jobs failed:", error);
     return NextResponse.json({ error: "Не удалось загрузить проекты." }, { status: 500 });
@@ -41,6 +53,7 @@ export async function POST(request: NextRequest) {
   if (!process.env.DATABASE_URL) return NextResponse.json({error:"Сервер пока не подключён к базе данных."},{status:503});
   const sql = neon(process.env.DATABASE_URL);
   await ensureAuthTables(sql);
+  await sql`ALTER TABLE chess_highlights.jobs ADD COLUMN IF NOT EXISTS selected_ply integer`;
   const user = await getChessUser(sql, request.cookies.get(AUTH_COOKIE)?.value || "");
   if (!user) return NextResponse.json({error:"Войди через GitHub, чтобы создавать и сохранять проекты."},{status:401});
   if (body?.sourceType === "chesscom") {
