@@ -30,7 +30,7 @@ export async function POST(request: NextRequest) {
    body = { sourceType: form.get("sourceType"), sourceUrl: form.get("sourceUrl"), pgnText: form.get("pgnText") };
    const music = form.get("music");
    if (music instanceof File && music.size > 0) {
-    if (music.size > 20 * 1024 * 1024) return NextResponse.json({error:"Музыкальный файл слишком большой. Максимум — 20 МБ."},{status:413});
+    if (music.size > 4 * 1024 * 1024) return NextResponse.json({error:"Музыкальный файл слишком большой. Максимум — 4 МБ."},{status:413});
     const ext = music.name.toLowerCase().split(".").pop();
     if (!["mp3","wav","m4a","aac"].includes(ext || "")) return NextResponse.json({error:"Поддерживаются MP3, WAV, M4A и AAC."},{status:400});
     musicBase64 = Buffer.from(await music.arrayBuffer()).toString("base64");
