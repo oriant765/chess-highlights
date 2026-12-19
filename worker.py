@@ -534,6 +534,7 @@ def render_video(game, moments, records, workdir, job_id):
     moves = list(game.mainline_moves())
     if not moments:
         raise ValueError("Не удалось найти главный момент для создания видео.")
+
     hero = moments[0]
     hero_ply = hero["ply"]
     record_by_ply = {r["ply"]: r for r in records}
@@ -547,46 +548,109 @@ def render_video(game, moments, records, workdir, job_id):
             frame.save(os.path.join(frame_dir, f"{idx:05d}.png"))
             idx += 1
 
+    # Keep only a compact cinematic excerpt: enough lead-in to understand
+    # the tactic, the hero move, and a short continuation after the climax.
+    first_ply = max(1, hero_ply - 4)
+    last_ply = min(len(moves), hero_ply + 2)
+
     board = game.board()
-    total = len(moves)
+    boards_before = {}
+    boards_after = {}
     for ply, move in enumerate(moves, start=1):
-        san = board.san(move)
-        before = board.copy()
+        if ply > last_ply:
+            break
+        if ply >= first_ply:
+            boards_before[ply] = board.copy()
         board.push(move)
-        after = board.copy()
+        if ply >= first_ply:
+            boards_after[ply] = board.copy()
+
+    # Establish the excerpt's starting position without showing unrelated
+    # opening play or any application interface.
+    excerpt_start = boards_before[first_ply]
+    start_svg = chess.svg.board(
+        excerpt_start, size=720, coordinates=False,
+        colors={"square light": "#e9edf2", "square dark": "#687789", "margin": "#10151d"}
+    )
+    start_frame = Image.open(io.BytesIO(cairosvg.svg2png(
+        bytestring=start_svg.encode(), output_width=720, output_height=720
+    ))).convert("RGB")
+    save_frame(start_frame, 5)
+
+    for ply in range(first_ply, last_ply + 1):
+        move = moves[ply - 1]
+        before = boards_before[ply]
+        after = boards_after[ply]
         record = record_by_ply[ply]
+        san = record["san"]
         quality = (record["classification"], record["symbol"], record["quality"])
         is_hero = ply == hero_ply
-        for frame in animated_move_frames(before, move, after, steps=12 if is_hero else 8):
+
+        # Smooth eased piece travel is used throughout the excerpt, with a
+        # slightly longer path animation for the climax.
+        moving_frames = animated_move_frames(before, move, after, steps=18 if is_hero else 12)
+        for frame in moving_frames:
+            if is_hero:
+                # A subtle source/destination wash remains visible while the
+                # hero piece travels, so the move reads clearly in motion.
+                overlay = Image.new("RGBA", (720, 720), (0, 0, 0, 0))
+                od = ImageDraw.Draw(overlay)
+                sf, sr = chess.square_file(move.from_square), chess.square_rank(move.from_square)
+                tf, tr = chess.square_file(move.to_square), chess.square_rank(move.to_square)
+                od.rectangle((sf*90, (7-sr)*90, (sf+1)*90, (8-sr)*90), fill=(56,189,248,48))
+                od.rectangle((tf*90, (7-tr)*90, (tf+1)*90, (8-tr)*90), fill=(35,205,132,76))
+                frame = Image.alpha_composite(frame.convert("RGBA"), overlay).convert("RGB")
             save_frame(frame)
+
         if is_hero:
-            # One dramatic climax: move arrow, destination glow, pulse and subtle camera punch.
-            for strength, repeats in [(0.25, 2), (0.55, 2), (0.9, 3), (1.0, 4), (0.7, 3)]:
-                mover = not after.turn
-                threat_squares = [sq for sq, piece in after.piece_map().items()
-                                  if piece.color != mover and after.attackers(mover, sq)]
-                frame = board_frame(after.fen(), move.uci(), ply, total, san, quality,
-                                    1, 1, True, strength, threat_squares=threat_squares)
-                if strength >= 0.9:
-                    zoom = 1.035 if strength == 1.0 else 1.02
-                    crop = int(720/zoom)
-                    left = (720-crop)//2
-                    frame = frame.crop((left, left, left+crop, left+crop)).resize((720,720), Image.Resampling.LANCZOS)
+            # One dramatic climax: glowing move path, attacked-piece rings,
+            # a restrained camera punch and a short hold for readability.
+            mover = before.turn
+            threat_squares = [
+                sq for sq, piece in after.piece_map().items()
+                if piece.color != mover and after.attackers(mover, sq)
+            ]
+            for strength, repeats in [(0.25, 2), (0.5, 2), (0.8, 3), (1.0, 5), (0.72, 3)]:
+                frame = board_frame(
+                    after.fen(), move.uci(), ply, len(moves), san, quality,
+                    1, 1, True, strength, threat_squares=threat_squares
+                )
+                if strength >= 0.8:
+                    zoom = 1.025 if strength < 1.0 else 1.045
+                    crop = int(720 / zoom)
+                    left = (720 - crop) // 2
+                    frame = frame.crop((left, left, left + crop, left + crop)).resize(
+                        (720, 720), Image.Resampling.LANCZOS
+                    )
                 save_frame(frame, repeats)
         else:
-            save_frame(board_frame(after.fen(), move.uci(), ply, total, san, quality, 1, 1, False), 2)
+            # Show move destination and last-move squares between moments,
+            # without cluttering the board with captions or interface.
+            save_frame(board_frame(
+                after.fen(), move.uci(), ply, len(moves), san, quality,
+                1, 1, False
+            ), 3)
 
-    if moves:
-        final_record = record_by_ply[len(moves)]
-        save_frame(board_frame(board.fen(), moves[-1].uci(), len(moves), total, "", 
-                    (final_record["classification"], final_record["symbol"], final_record["quality"]),
-                    1, 1, False), 6)
+    # Hold the resulting position briefly so the viewer can read the tactic.
+    final_board = boards_after[last_ply]
+    final_move = moves[last_ply - 1]
+    final_record = record_by_ply[last_ply]
+    save_frame(board_frame(
+        final_board.fen(), final_move.uci(), last_ply, len(moves), "",
+        (final_record["classification"], final_record["symbol"], final_record["quality"]),
+        1, 1, False
+    ), 10)
 
     output = os.path.join(workdir, "highlight.mp4")
-    subprocess.run(["ffmpeg", "-y", "-framerate", "12", "-i", os.path.join(frame_dir, "%05d.png"),
-                    "-vf", "fps=30,format=yuv420p", "-c:v", "libx264", "-preset", "veryfast",
-                    "-crf", "19", "-movflags", "+faststart", output], check=True, capture_output=True)
-    log.info("Rendered full-game board-only animation with smooth piece movement; climax at ply %s (%s)", hero_ply, hero["san"])
+    subprocess.run([
+        "ffmpeg", "-y", "-framerate", "12", "-i", os.path.join(frame_dir, "%05d.png"),
+        "-vf", "fps=30,format=yuv420p", "-c:v", "libx264", "-preset", "veryfast",
+        "-crf", "19", "-movflags", "+faststart", output
+    ], check=True, capture_output=True)
+    log.info(
+        "Rendered cinematic board-only excerpt from ply %s to %s; climax at ply %s (%s)",
+        first_ply, last_ply, hero_ply, hero["san"]
+    )
     return output
 
 def upload_video(path, key):
