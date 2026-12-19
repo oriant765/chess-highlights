@@ -717,7 +717,8 @@ def detect_music_beats(audio_path):
             collapsed.append((beat_time, strength))
     strongest = max((item[1] for item in collapsed), default=1.0) or 1.0
     result = [{"time": round(t, 3), "strength": round(min(1.0, s / strongest), 3)}
-              for t, s in collapsed[:6000]]    log.info("Detected %d beat candidates; estimated tempo %.1f BPM",
+              for t, s in collapsed[:6000]]
+    log.info("Detected %d beat candidates; estimated tempo %.1f BPM",
              len(result), 60.0 / (best_lag * hop / rate) if best_lag else 0.0)
     return result
 
