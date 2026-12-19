@@ -40,7 +40,7 @@ export async function PATCH(
     const candidate = await sql`SELECT h.ply
       FROM chess_highlights.highlights h
       JOIN chess_highlights.jobs j ON j.id = h.job_id
-      WHERE h.job_id = ${id}::uuid AND h.ply = ${ply} AND j.user_id = ${user.id}::uuid
+      WHERE h.job_id = ${id}::uuid AND h.ply = ${ply} AND h.label LIKE 'Блестящий%' AND j.user_id = ${user.id}::uuid
       LIMIT 1`;
     if (!candidate.length) {
       return NextResponse.json({ error: "Этот ход не найден среди проанализированных лучших ходов." }, { status: 404 });
