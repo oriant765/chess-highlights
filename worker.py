@@ -248,7 +248,7 @@ def choose_moments(game, engine, player_color=chess.WHITE):
         fen_before = board_before.fen()
         san = board.san(move)
         material_before = material_balance(board_before, mover)
-        before_info = engine.analyse(board_before, chess.engine.Limit(depth=14))
+        before_info = engine.analyse(board_before, chess.engine.Limit(depth=16))
         best_eval = score_for_color(before_info, mover)
         best_move = before_info.get("pv", [None])[0]
         best_san = board_before.san(best_move) if best_move else ""
@@ -259,11 +259,11 @@ def choose_moments(game, engine, player_color=chess.WHITE):
         if best_move is not None:
             best_board = board_before.copy()
             best_board.push(best_move)
-            best_after_info = engine.analyse(best_board, chess.engine.Limit(depth=14))
+            best_after_info = engine.analyse(best_board, chess.engine.Limit(depth=16))
             best_after_eval = score_for_color(best_after_info, mover)
 
         board.push(move)
-        after_info = engine.analyse(board, chess.engine.Limit(depth=14))
+        after_info = engine.analyse(board, chess.engine.Limit(depth=16))
         played_eval = score_for_color(after_info, mover)
         material_after = material_balance(board, mover)
         loss = max(0.0, best_after_eval - played_eval) if best_move is not None else 0.0
