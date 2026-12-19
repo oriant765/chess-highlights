@@ -125,16 +125,16 @@ def score_for_color(info, color):
 
 
 def classify_move(loss, is_brilliant=False):
-    """Classify a move by evaluation loss; reserve !! for exceptional tactics."""
+    """Use wider, less noisy centipawn-loss bands; !! is assigned separately."""
     if is_brilliant:
-        return "Лучший ход", "!!", "best"
-    if loss <= 0.05:
+        return "Блестящий", "!!", "brilliant"
+    if loss <= 0.10:
         return "Отличный", "!", "excellent"
-    if loss <= 0.15:
+    if loss <= 0.50:
         return "Хороший", "★", "good"
-    if loss <= 0.30:
+    if loss <= 1.00:
         return "Неточность", "?!", "inaccuracy"
-    if loss <= 0.60:
+    if loss <= 2.00:
         return "Ошибка", "?", "mistake"
     return "Грубая ошибка", "??", "blunder"
 
@@ -346,8 +346,17 @@ def choose_moments(game, engine, player_color=chess.WHITE):
                 selected.append(item)
         selected = selected[:1]
 
+    # A video has one climax, so only that exact move may carry the !! marker.
     selected_ids = {id(x) for x in selected[:1]}
     selected = [r for r in player_records if id(r) in selected_ids]
+    hero_id = id(selected[0]) if selected else None
+    for record in records:
+        if id(record) == hero_id and (record.get("is_tactical_best") or record.get("is_brilliant")):
+            record["is_brilliant"] = True
+            record["classification"], record["symbol"], record["quality"] = "Блестящий", "!!", "brilliant"
+        elif record.get("is_brilliant") or record.get("quality") in ("brilliant", "best"):
+            record["is_brilliant"] = False
+            record["classification"], record["symbol"], record["quality"] = classify_move(record["loss"])
     log.info("Stockfish analysed %d plies; selected %d contextual player moments",
              len(records), len(selected))
     return selected, records
@@ -507,7 +516,7 @@ def render_video(game, moments, records, workdir, job_id):
             board_after.fen(), move.uci(), ply, total, san,
             (record["classification"], record["symbol"], record["quality"]),
             1, 1, False
-        ))
+        ), repeats=2)
 
     # Slow contextual build-up, decisive move, then a short look at the aftermath.
     focus_end = min(total, hero_ply + 4)
