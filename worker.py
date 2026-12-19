@@ -701,6 +701,45 @@ def upload_video(path, key):
     client.upload_file(path,"chess-highlights",key,ExtraArgs={"ContentType":"video/mp4"})
     return client.generate_presigned_url("get_object",Params={"Bucket":"chess-highlights","Key":key},ExpiresIn=604800)
 
+def download_music_blob(url, path):
+    """Download a user-uploaded audio blob with a strict size cap."""
+    from urllib.parse import urlparse
+    parsed = urlparse(url)
+    if parsed.scheme != "https" or not parsed.hostname or not parsed.hostname.endswith(".public.blob.vercel-storage.com"):
+        raise ValueError("Недопустимый адрес музыкального файла.")
+    response = requests.get(url, stream=True, timeout=(15, 90))
+    response.raise_for_status()
+    total = 0
+    with open(path, "wb") as target:
+        for chunk in response.iter_content(chunk_size=1024 * 1024):
+            if not chunk:
+                continue
+            total += len(chunk)
+            if total > 20 * 1024 * 1024:
+                raise ValueError("Музыкальный файл превышает лимит 20 МБ.")
+            target.write(chunk)
+    if total == 0:
+        raise ValueError("Загруженный музыкальный файл пуст.")
+
+
+def delete_music_blob(url):
+    """Remove temporary public audio after processing."""
+    token = os.getenv("BLOB_READ_WRITE_TOKEN")
+    if not token or not url:
+        return
+    try:
+        response = requests.delete(
+            "https://blob.vercel-storage.com/",
+            params={"urls": json.dumps([url])},
+            headers={"Authorization": "Bearer " + token},
+            timeout=30
+        )
+        response.raise_for_status()
+        log.info("Deleted temporary audio blob after processing")
+    except Exception as exc:
+        log.warning("Could not delete temporary audio blob: %s", exc)
+
+
 def add_music_track(video_path, audio_path, workdir):
     """Select the loudest continuous excerpt that fits the highlight, then mux it."""
     import array
@@ -762,12 +801,20 @@ def process(job):
     with tempfile.TemporaryDirectory() as workdir:
         video = render_video(game, moments, records, workdir, job_id)
         music_data = job.get("music_base64")
-        if music_data:
+        music_url = job.get("music_url")
+        if music_data or music_url:
             update_job(job_id, progress=76, progress_message="Подбираем музыкальный фрагмент")
             audio_path = os.path.join(workdir, "uploaded_music")
-            with open(audio_path, "wb") as audio_file:
-                audio_file.write(__import__("base64").b64decode(music_data))
-            video = add_music_track(video, audio_path, workdir)
+            try:
+                if music_url:
+                    download_music_blob(music_url, audio_path)
+                else:
+                    with open(audio_path, "wb") as audio_file:
+                        audio_file.write(__import__("base64").b64decode(music_data))
+                video = add_music_track(video, audio_path, workdir)
+            finally:
+                if music_url:
+                    delete_music_blob(music_url)
         update_job(job_id, progress=80, progress_message="Загружаем готовое видео в хранилище")
         key = f"jobs/{job_id}/highlight.mp4"
         url = upload_video(video, key)
@@ -780,7 +827,7 @@ def process(job):
                 (job_id, m["ply"], m["san"], m["before"], m["after"], m["swing"], m["classification"])
             )
         cur.execute(
-            "UPDATE chess_highlights.jobs SET status='completed',progress=100,progress_message='Хайлайт готов',result_bucket_path=%s,result_url=%s,music_base64=NULL,completed_at=now(),updated_at=now() WHERE id=%s",
+            "UPDATE chess_highlights.jobs SET status='completed',progress=100,progress_message='Хайлайт готов',result_bucket_path=%s,result_url=%s,music_base64=NULL,music_url=NULL,completed_at=now(),updated_at=now() WHERE id=%s",
             (key, url, job_id)
         )
 
@@ -825,7 +872,9 @@ def main():
             try: process(job)
             except Exception as exc:
                 log.exception("Job %s failed",job["id"])
-                update_job(str(job["id"]),status="failed",error_message=str(exc)[:1000],progress_message="Ошибка обработки",music_base64=None)
+                update_job(str(job["id"]),status="failed",error_message=str(exc)[:1000],progress_message="Ошибка обработки",music_base64=None,music_url=None)
+                if job.get("music_url"):
+                    delete_music_blob(job["music_url"])
         except Exception:
             log.exception("Worker loop error")
             time.sleep(5)
