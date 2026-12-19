@@ -22,7 +22,7 @@ export async function GET(request: NextRequest) {
     const highlights = await sql`SELECT h.job_id, h.ply, h.san, h.evaluation_before, h.evaluation_after, h.swing, h.label
       FROM chess_highlights.highlights h
       JOIN chess_highlights.jobs j ON j.id = h.job_id
-      WHERE j.user_id = ${user.id}::uuid
+      WHERE j.user_id = ${user.id}::uuid AND h.label LIKE 'Блестящий%'
       ORDER BY h.job_id, h.ply`;
     const byJob = new Map<string, any[]>();
     for (const item of highlights) {
