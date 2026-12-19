@@ -698,7 +698,7 @@ def groq_music_timing_plan(beats, records, hero_ply, last_ply, lyrics=None):
         "constraints": [
             "Return one beat_index for every ply, in strictly increasing order.",
             "Every move, including the hero move, must land on a nearby beat. Keep consecutive move starts between 0.55 and 1.45 seconds apart; never create a dramatic empty pause before the hero.",
-            "Do not add a special pause before or after the hero move. The hero move itself is the musical climax.",
+            "Do not add a special pause before the hero move: place it within 0.55–1.45 seconds after the previous move. Leave at least 3.2 seconds after the hero starts for its cinematic impact.",
             "Choose beats close to meaningful lyric words or phrase starts when possible; use the lyric meaning and vocal emphasis to reinforce the chess event, but never invent lyrics.",
             "Prefer strong musical accents for captures, checks and excellent moves. Put the hero move on one of the strongest suitable accents, ideally with a lyric phrase that reinforces the tactic or climax.",
             "Do not force every move onto a lyric; prioritize beat alignment and natural visual pacing.",
@@ -738,7 +738,7 @@ def groq_music_timing_plan(beats, records, hero_ply, last_ply, lyrics=None):
         if any(p not in beat_by_ply for p in expected):
             raise ValueError("Groq timing plan is incomplete")
         times = [beats[beat_by_ply[p]]["time"] for p in expected]
-        if any((b - a < 0.55 or b - a > 1.45) for a, b in zip(times, times[1:])):
+        if any((b - a < 0.55 or b - a > (4.0 if expected[i] == hero_ply else 1.45)) for i, (a, b) in enumerate(zip(times, times[1:]))):
             raise ValueError("Groq timing plan does not leave enough animation time between moves")
         plan = {ply: beats[beat_by_ply[ply]]["time"] for ply in expected}
         log.info("Groq aligned %d chess moves with beat events and %d lyric tokens using %s",
@@ -772,7 +772,7 @@ def build_music_timing_plan(audio_path, game, moments, records):
     cursor_time = -0.5
     cursor_index = -1
     for ply in range(1, last_ply + 1):
-        gap = 0.55
+        gap = 3.2 if ply == hero_ply + 1 else 0.55
         eligible = [i for i, beat in enumerate(beats)
                     if i > cursor_index and beat["time"] >= cursor_time + gap]
         if not eligible:
