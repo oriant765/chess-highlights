@@ -125,16 +125,16 @@ def score_for_color(info, color):
 
 
 def classify_move(loss, is_brilliant=False):
-    """Use wider, less noisy centipawn-loss bands; !! is assigned separately."""
+    """Conservative labels: avoid calling small engine-eval fluctuations mistakes."""
     if is_brilliant:
         return "Блестящий", "!!", "brilliant"
-    if loss <= 0.10:
+    if loss <= 0.25:
         return "Отличный", "!", "excellent"
-    if loss <= 0.50:
+    if loss <= 0.80:
         return "Хороший", "★", "good"
-    if loss <= 1.00:
+    if loss <= 1.50:
         return "Неточность", "?!", "inaccuracy"
-    if loss <= 2.00:
+    if loss <= 3.00:
         return "Ошибка", "?", "mistake"
     return "Грубая ошибка", "??", "blunder"
 
@@ -480,20 +480,47 @@ def board_frame(fen, move_uci, ply, total, san, quality, episode, episode_total,
     return canvas.convert("RGB")
 
 
+def animated_move_frames(board_before, move, board_after, steps=8):
+    """Render a piece travelling smoothly across a clean, edge-to-edge board."""
+    colors = {"square light": "#e9edf2", "square dark": "#687789", "margin": "#10151d"}
+    svg = chess.svg.board(board_before, size=720, coordinates=False, colors=colors)
+    base = Image.open(io.BytesIO(cairosvg.svg2png(bytestring=svg.encode(), output_width=720, output_height=720))).convert("RGBA")
+    moving_piece = board_before.piece_at(move.from_square)
+    if moving_piece is None:
+        final_svg = chess.svg.board(board_after, size=720, coordinates=False, lastmove=move, colors=colors)
+        final = Image.open(io.BytesIO(cairosvg.svg2png(bytestring=final_svg.encode(), output_width=720, output_height=720))).convert("RGB")
+        return [final] * steps
+    ff, fr = chess.square_file(move.from_square), chess.square_rank(move.from_square)
+    tf, tr = chess.square_file(move.to_square), chess.square_rank(move.to_square)
+    start_xy, end_xy = ((ff + .5) * 90, (7-fr + .5) * 90), ((tf + .5) * 90, (7-tr + .5) * 90)
+    mask = Image.new("RGBA", (720, 720), (0, 0, 0, 0))
+    md = ImageDraw.Draw(mask)
+    squares = [move.from_square, move.to_square]
+    if board_before.is_en_passant(move):
+        squares.append(chess.square(tf, fr))
+    for sq in squares:
+        file_, rank_ = chess.square_file(sq), chess.square_rank(sq)
+        fill = "#e9edf2" if (file_ + rank_) % 2 else "#687789"
+        md.rectangle((file_*90, (7-rank_)*90, (file_+1)*90, (8-rank_)*90), fill=fill)
+    base = Image.alpha_composite(base, mask)
+    piece_svg = chess.svg.piece(moving_piece, size=90)
+    piece_png = Image.open(io.BytesIO(cairosvg.svg2png(bytestring=piece_svg.encode(), output_width=90, output_height=90))).convert("RGBA")
+    frames = []
+    for i in range(steps):
+        t = (i+1)/steps
+        eased = t*t*(3-2*t)
+        x = start_xy[0] + (end_xy[0]-start_xy[0])*eased
+        y = start_xy[1] + (end_xy[1]-start_xy[1])*eased
+        frame = base.copy()
+        frame.alpha_composite(piece_png, (int(x-45), int(y-45)))
+        frames.append(frame.convert("RGB"))
+    return frames
+
+
 def render_video(game, moments, records, workdir, job_id):
     moves = list(game.mainline_moves())
-    board = game.board()
-    snapshots = []
-    for move in moves:
-        san = board.san(move)
-        board.push(move)
-        snapshots.append((board.copy(), move, san))
-
-    total = len(moves)
     if not moments:
         raise ValueError("Не удалось найти главный момент для создания видео.")
-
-    # One climax only. The opening is a quick lead-in, not a recap of the whole game.
     hero = moments[0]
     hero_ply = hero["ply"]
     record_by_ply = {r["ply"]: r for r in records}
@@ -507,55 +534,42 @@ def render_video(game, moments, records, workdir, job_id):
             frame.save(os.path.join(frame_dir, f"{idx:05d}.png"))
             idx += 1
 
-    # Fast-forward only the moves before the contextual sequence.
-    focus_start = max(1, hero_ply - 12)
-    for ply in range(1, focus_start):
-        board_after, move, san = snapshots[ply - 1]
+    board = game.board()
+    total = len(moves)
+    for ply, move in enumerate(moves, start=1):
+        san = board.san(move)
+        before = board.copy()
+        board.push(move)
+        after = board.copy()
         record = record_by_ply[ply]
-        save_frame(board_frame(
-            board_after.fen(), move.uci(), ply, total, san,
-            (record["classification"], record["symbol"], record["quality"]),
-            1, 1, False
-        ), repeats=2)
-
-    # Slow contextual build-up, decisive move, then a short look at the aftermath.
-    focus_end = min(total, hero_ply + 4)
-    for ply in range(focus_start, focus_end + 1):
-        board_after, move, san = snapshots[ply - 1]
-        record = record_by_ply[ply]
-        is_hero = ply == hero_ply
         quality = (record["classification"], record["symbol"], record["quality"])
+        is_hero = ply == hero_ply
+        for frame in animated_move_frames(before, move, after, steps=12 if is_hero else 8):
+            save_frame(frame)
         if is_hero:
-            # Distinctive reveal: colored move arrow, destination glow and a restrained pulse.
-            for strength, repeats in [(0.2, 2), (0.45, 2), (0.75, 3), (1.0, 5), (0.65, 3)]:
-                save_frame(board_frame(
-                    board_after.fen(), move.uci(), ply, total, san, quality,
-                    1, 1, True, strength
-                ), repeats=repeats)
+            # One dramatic climax: move arrow, destination glow, pulse and subtle camera punch.
+            for strength, repeats in [(0.25, 2), (0.55, 2), (0.9, 3), (1.0, 4), (0.7, 3)]:
+                frame = board_frame(after.fen(), move.uci(), ply, total, san, quality, 1, 1, True, strength)
+                if strength >= 0.9:
+                    zoom = 1.035 if strength == 1.0 else 1.02
+                    crop = int(720/zoom)
+                    left = (720-crop)//2
+                    frame = frame.crop((left, left, left+crop, left+crop)).resize((720,720), Image.Resampling.LANCZOS)
+                save_frame(frame, repeats)
         else:
-            save_frame(board_frame(
-                board_after.fen(), move.uci(), ply, total, san, quality,
-                1, 1, False
-            ), repeats=3)
+            save_frame(board_frame(after.fen(), move.uci(), ply, total, san, quality, 1, 1, False), 2)
 
-    # Finish on the final position, without camera movement or shake.
-    if snapshots:
-        final_board, final_move, final_san = snapshots[-1]
-        final_record = record_by_ply[len(snapshots)]
-        save_frame(board_frame(
-            final_board.fen(), final_move.uci(), len(snapshots), total, final_san,
-            (final_record["classification"], final_record["symbol"], final_record["quality"]),
-            1, 1, False
-        ), repeats=5)
+    if moves:
+        final_record = record_by_ply[len(moves)]
+        save_frame(board_frame(board.fen(), moves[-1].uci(), len(moves), total, "", 
+                    (final_record["classification"], final_record["symbol"], final_record["quality"]),
+                    1, 1, False), 6)
 
     output = os.path.join(workdir, "highlight.mp4")
-    subprocess.run([
-        "ffmpeg", "-y", "-framerate", "6", "-i", os.path.join(frame_dir, "%05d.png"),
-        "-vf", "fps=30,format=yuv420p",
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "21",
-        "-movflags", "+faststart", output
-    ], check=True, capture_output=True)
-    log.info("Rendered fast pre-context lead-in plus smooth cinematic focus on move %s (%s)", hero_ply, hero["san"])
+    subprocess.run(["ffmpeg", "-y", "-framerate", "12", "-i", os.path.join(frame_dir, "%05d.png"),
+                    "-vf", "fps=30,format=yuv420p", "-c:v", "libx264", "-preset", "veryfast",
+                    "-crf", "19", "-movflags", "+faststart", output], check=True, capture_output=True)
+    log.info("Rendered full-game board-only animation with smooth piece movement; climax at ply %s (%s)", hero_ply, hero["san"])
     return output
 
 def upload_video(path, key):
