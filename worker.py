@@ -525,6 +525,17 @@ def animated_move_frames(board_before, move, board_after, steps=8):
         x = start_xy[0] + (end_xy[0]-start_xy[0])*eased
         y = start_xy[1] + (end_xy[1]-start_xy[1])*eased
         frame = base.copy()
+        # The destination is signalled before the piece starts moving, then
+        # the highlight fades away as the piece arrives. Never mark the source.
+        alpha = int(105 * max(0.0, 1.0 - eased))
+        if alpha:
+            marker = Image.new("RGBA", (720, 720), (0, 0, 0, 0))
+            marker_draw = ImageDraw.Draw(marker)
+            marker_draw.rectangle(
+                (tf*90, (7-tr)*90, (tf+1)*90, (8-tr)*90),
+                fill=(35, 205, 132, alpha)
+            )
+            frame = Image.alpha_composite(frame, marker)
         frame.alpha_composite(piece_png, (int(x-45), int(y-45)))
         frames.append(frame.convert("RGB"))
     return frames
@@ -550,9 +561,9 @@ def render_video(game, moments, records, workdir, job_id):
 
     board = game.board()
     total = len(moves)
-
-    # Start from the true initial position. Every ply is shown in order;
-    # the climax receives extra screen time and the game continues afterward.
+    # Keep the complete lead-in from the initial position, the single climax,
+    # and only a short continuation (two moves) so the video stays focused.
+    last_ply = min(total, hero_ply + 4)
     opening_svg = chess.svg.board(
         board, size=720, coordinates=False,
         colors={"square light": "#e9edf2", "square dark": "#687789", "margin": "#10151d"}
@@ -562,7 +573,7 @@ def render_video(game, moments, records, workdir, job_id):
     ))).convert("RGB")
     save_frame(opening, 8)
 
-    for ply, move in enumerate(moves, start=1):
+    for ply, move in enumerate(moves[:last_ply], start=1):
         before = board.copy()
         san = board.san(move)
         board.push(move)
@@ -571,19 +582,36 @@ def render_video(game, moments, records, workdir, job_id):
         quality = (record["classification"], record["symbol"], record["quality"])
         is_hero = ply == hero_ply
 
-        # Use a slow ease-in/ease-out trajectory for every piece, not only
-        # the selected move. The key moment gets a longer, more deliberate arc.
-        steps = 20 if is_hero else 14
+        # Faster lead-in; reserve the slower, more expressive animation for the climax.
+        steps = 20 if is_hero else 8
+        if not is_hero:
+            # Show only the destination square before motion begins.
+            target = move.to_square
+            pre = Image.new("RGBA", (720, 720), (0, 0, 0, 0))
+            pd = ImageDraw.Draw(pre)
+            tf, tr = chess.square_file(target), chess.square_rank(target)
+            pd.rectangle((tf*90, (7-tr)*90, (tf+1)*90, (8-tr)*90),
+                         fill=(35, 205, 132, 115))
+            preview = Image.alpha_composite(
+                Image.open(io.BytesIO(cairosvg.svg2png(
+                    bytestring=chess.svg.board(before, size=720, coordinates=False,
+                        colors={"square light": "#e9edf2", "square dark": "#687789", "margin": "#10151d"}).encode(),
+                    output_width=720, output_height=720
+                ))).convert("RGBA"), pre
+            )
+            save_frame(preview.convert("RGB"), 2)
         for frame in animated_move_frames(before, move, after, steps=steps):
             save_frame(frame)
 
-        # After every move, show the move's destination, last-move squares,
-        # and the quality symbol in a consistent unobtrusive badge.
+        # After every move, show the move's quality symbol. On the climax,
+        # identify only the queen involved in the tactic and the checked king.
         if is_hero:
             mover = before.turn
             threat_squares = [
                 sq for sq, piece in after.piece_map().items()
-                if piece.color != mover and after.attackers(mover, sq)
+                if piece.color != mover
+                and piece.piece_type in (chess.QUEEN, chess.KING)
+                and after.attackers(mover, sq)
             ]
             # Brief anticipation, impact, then a readable hold.
             for strength, repeats in [(0.22, 2), (0.48, 3), (0.78, 3), (1.0, 7), (0.72, 4)]:
@@ -607,18 +635,17 @@ def render_video(game, moments, records, workdir, job_id):
             # A slightly longer pause on captures, checks and promotions
             # makes the notation/quality badge readable without slowing
             # every quiet move excessively.
-            hold = 5 if (after.is_check() or before.is_capture(move) or move.promotion) else 3
+            hold = 3 if (after.is_check() or before.is_capture(move) or move.promotion) else 2
             save_frame(frame, hold)
 
-    # Leave the final position visible long enough to understand what the
-    # whole combination led to, including the moves after the main highlight.
-    if moves:
-        final_record = record_by_ply[len(moves)]
+    # Hold the last shown position briefly after the short post-highlight context.
+    if last_ply:
+        final_record = record_by_ply[last_ply]
         save_frame(board_frame(
-            board.fen(), moves[-1].uci(), len(moves), total, "",
+            board.fen(), moves[last_ply-1].uci(), last_ply, total, "",
             (final_record["classification"], final_record["symbol"], final_record["quality"]),
             1, 1, False
-        ), 14)
+        ), 8)
 
     output = os.path.join(workdir, "highlight.mp4")
     subprocess.run([
@@ -627,8 +654,8 @@ def render_video(game, moments, records, workdir, job_id):
         "-crf", "19", "-movflags", "+faststart", output
     ], check=True, capture_output=True)
     log.info(
-        "Rendered full-game board-only animation from initial position; climax at ply %s (%s), continued through ply %s",
-        hero_ply, hero["san"], total
+        "Rendered focused board-only animation from initial position; climax at ply %s (%s), stopped at ply %s",
+        hero_ply, hero["san"], last_ply
     )
     return output
 
