@@ -296,12 +296,36 @@ def choose_moments(game, engine, player_color=chess.WHITE):
         if i + 2 < len(records) and records[i + 2]["side"] == record["side"]:
             future_gain = records[i + 2]["material_after"] - record["material_before"]
         record["future_material_gain"] = future_gain
+
+        # Detect a genuine engine-approved sacrifice: the move is Stockfish's
+        # top choice, gives up meaningful material after the opponent replies,
+        # yet keeps a sound evaluation or wins the material back tactically.
+        sacrifice_loss = 0.0
+        eval_after_reply = None
+        if i + 1 < len(records) and records[i + 1]["side"] != record["side"]:
+            opponent_reply = records[i + 1]
+            mover_material_after_reply = -opponent_reply["material_after"]
+            sacrifice_loss = record["material_before"] - mover_material_after_reply
+            eval_after_reply = -opponent_reply["after"]
+        record["sacrifice_loss"] = sacrifice_loss
+        record["eval_after_reply"] = eval_after_reply
+        record["is_brilliant_sacrifice"] = bool(
+            record["is_best_move"] and record["loss"] <= 0.18 and
+            sacrifice_loss >= 2.5 and (
+                (eval_after_reply is not None and eval_after_reply >= 0.25) or
+                future_gain >= 2.5
+            )
+        )
         record["is_tactical_best"] = bool(
             record["is_best_move"] and future_gain >= 3.0 and
             (record["is_check"] or record["is_capture"] or record.get("promotion", False))
         )
-        if record["is_tactical_best"] and not record["is_brilliant"]:
-            record["classification"], record["symbol"], record["quality"] = "Лучший ход", "!!", "best"
+        record["is_brilliant"] = bool(
+            record["is_brilliant"] or record["is_tactical_best"] or
+            record["is_brilliant_sacrifice"]
+        )
+        if record["is_brilliant"]:
+            record["classification"], record["symbol"], record["quality"] = "Блестящий", "!!", "brilliant"
             record["is_brilliant"] = True
 
     for i, record in enumerate(records):
