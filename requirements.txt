@@ -4,3 +4,4 @@ requests==2.32.4
 Pillow==11.0.0
 CairoSVG==2.7.1
 boto3==1.35.81
+numpy>=1.26,<3
