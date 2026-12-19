@@ -603,7 +603,7 @@ def detect_music_beats(audio_path):
     deviations = [abs(x - baseline) for x in novelty]
     threshold = baseline + max(0.000002, statistics.median(deviations) * 1.35)
     peaks = []
-    min_gap = 3  # 300 ms
+    min_gap = 2  # 200 ms: keep smaller rhythmic subdivisions for quiet moves
     for i in range(1, len(novelty) - 1):
         if novelty[i] >= threshold and novelty[i] >= novelty[i-1] and novelty[i] > novelty[i+1]:
             if peaks and i - peaks[-1]["block"] < min_gap:
@@ -619,14 +619,14 @@ def detect_music_beats(audio_path):
                 break
             if all(abs(i - p["block"]) >= 4 for p in peaks):
                 peaks.append({"block": i, "time": i * block / rate, "strength": novelty[i]})
-            if len(peaks) >= 80:
+            if len(peaks) >= 240:
                 break
         peaks.sort(key=lambda p: p["time"])
     if not peaks:
         return []
     strongest = max(p["strength"] for p in peaks) or 1.0
     return [{"time": round(p["time"], 3), "strength": round(p["strength"] / strongest, 3)}
-            for p in peaks[:160]]
+            for p in peaks[:240]]
 
 
 def transcribe_music_words(audio_path):
@@ -697,8 +697,8 @@ def groq_music_timing_plan(beats, records, hero_ply, last_ply, lyrics=None):
         "task": "Create a music-editing timeline that synchronizes chess moves with the song's actual beats and lyrics.",
         "constraints": [
             "Return one beat_index for every ply, in strictly increasing order.",
-            "Normal consecutive move starts must be at least 0.9 seconds apart.",
-            "Leave at least 4.2 seconds after the hero move starts before the next move.",
+            "Normal consecutive move starts must be at least 0.55 seconds apart so every quiet move can land on a smaller rhythmic subdivision.",
+            "Leave at least 3.2 seconds after the hero move starts before the next move.",
             "Choose beats close to meaningful lyric words or phrase starts when possible; use the lyric meaning and vocal emphasis to reinforce the chess event, but never invent lyrics.",
             "Prefer strong musical accents for captures, checks and excellent moves. Put the hero move on one of the strongest suitable accents, ideally with a lyric phrase that reinforces the tactic or climax.",
             "Do not force every move onto a lyric; prioritize beat alignment and natural visual pacing.",
@@ -738,7 +738,7 @@ def groq_music_timing_plan(beats, records, hero_ply, last_ply, lyrics=None):
         if any(p not in beat_by_ply for p in expected):
             raise ValueError("Groq timing plan is incomplete")
         times = [beats[beat_by_ply[p]]["time"] for p in expected]
-        if any(b - a < (4.2 if expected[i] == hero_ply else 0.9)
+        if any(b - a < (3.2 if expected[i] == hero_ply else 0.55)
                for i, (a, b) in enumerate(zip(times, times[1:]))):
             raise ValueError("Groq timing plan does not leave enough animation time between moves")
         plan = {ply: beats[beat_by_ply[ply]]["time"] for ply in expected}
@@ -770,7 +770,7 @@ def build_music_timing_plan(audio_path, game, moments, records):
     cursor_time = -0.5
     cursor_index = -1
     for ply in range(1, last_ply + 1):
-        gap = 4.2 if ply == hero_ply + 1 else 0.9
+        gap = 3.2 if ply == hero_ply + 1 else 0.55
         eligible = [i for i, beat in enumerate(beats)
                     if i > cursor_index and beat["time"] >= cursor_time + gap]
         if not eligible:
@@ -840,7 +840,7 @@ def render_video(game, moments, records, workdir, job_id, timing_plan=None):
                            and before.piece_at(move.to_square).color != before.turn)
 
         # Faster lead-in; reserve the slower, more expressive animation for the climax.
-        steps = 20 if is_hero else 8
+        steps = 20 if is_hero else 5
         # A brief, understated cue shows only the destination square.
         tf, tr = chess.square_file(move.to_square), chess.square_rank(move.to_square)
         preview_svg = chess.svg.board(before, size=720, coordinates=False,
