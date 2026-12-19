@@ -698,7 +698,8 @@ def detect_music_beats(audio_path):
     # refractory interval. This still catches syncopation and half-time accents.
     if len(selected) < 5:
         selected = []
-        min_separation = int(0.26 * rate / hop)        for idx, strength in sorted(peaks, key=lambda item: item[1], reverse=True):
+        min_separation = int(0.26 * rate / hop)
+        for idx, strength in sorted(peaks, key=lambda item: item[1], reverse=True):
             if all(abs(idx - old_idx) >= min_separation for old_idx, _ in selected):
                 selected.append((float(times[idx]), strength))
         selected.sort(key=lambda item: item[0])
