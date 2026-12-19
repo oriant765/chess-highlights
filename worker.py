@@ -1348,6 +1348,8 @@ def process(job):
         ]
         candidates.sort(key=lambda record: record["ply"])
         if not candidates:
+            if job.get("music_url"):
+                delete_music_blob(job["music_url"])
             raise ValueError("В этой партии не найдено подтверждённых блестящих ходов. Попробуй другую партию.")
         with db() as conn, conn.cursor() as cur:
             cur.execute("DELETE FROM chess_highlights.highlights WHERE job_id=%s", (job_id,))
@@ -1456,7 +1458,9 @@ def main():
             except Exception as exc:
                 log.exception("Job %s failed",job["id"])
                 update_job(str(job["id"]),status="failed",error_message=str(exc)[:1000],progress_message="Ошибка обработки",music_base64=None,music_url=None)
-                if job.get("music_url"):
+                # Keep the uploaded music while the user is still choosing a
+                # climax. It is consumed only after a selected move is rendered.
+                if job.get("music_url") and job.get("selected_ply") is not None:
                     delete_music_blob(job["music_url"])
         except Exception:
             log.exception("Worker loop error")
