@@ -629,12 +629,63 @@ def detect_music_beats(audio_path):
             for p in peaks[:160]]
 
 
-def grok_music_timing_plan(beats, records, hero_ply, last_ply):
-    """Ask Grok to map chess events onto measured beat timestamps; audio itself is not sent to Grok."""
-    api_key = os.getenv("XAI_API_KEY")
+def transcribe_music_words(audio_path):
+    """Transcribe song vocals through Groq Whisper and return word-level timestamps."""
+    api_key = os.getenv("GROQ_API_KEY") or os.getenv("XAI_API_KEY")
+    if not api_key:
+        log.info("Groq API key is not configured; skipping lyric transcription")
+        return []
+    prepared = os.path.join(os.path.dirname(audio_path), "groq_transcription.mp3")
+    subprocess.run([
+        "ffmpeg", "-y", "-v", "error", "-i", audio_path, "-vn",
+        "-ac", "1", "-ar", "16000", "-b:a", "64k", prepared
+    ], check=True, capture_output=True)
+    if os.path.getsize(prepared) > 25 * 1024 * 1024:
+        raise ValueError("Prepared audio exceeds Groq's 25 MB transcription limit")
+    with open(prepared, "rb") as audio_file:
+        response = requests.post(
+            "https://api.groq.com/openai/v1/audio/transcriptions",
+            headers={"Authorization": "Bearer " + api_key},
+            files={"file": ("music.mp3", audio_file, "audio/mpeg")},
+            data=[
+                ("model", os.getenv("GROQ_STT_MODEL", "whisper-large-v3-turbo")),
+                ("response_format", "verbose_json"),
+                ("timestamp_granularities[]", "word"),
+                ("timestamp_granularities[]", "segment"),
+                ("temperature", "0")
+            ],
+            timeout=180
+        )
+    response.raise_for_status()
+    payload = response.json()
+    words = []
+    for item in payload.get("words", []):
+        word = str(item.get("word", "")).strip()
+        if word and isinstance(item.get("start"), (int, float)):
+            words.append({
+                "word": word,
+                "start": round(float(item["start"]), 2),
+                "end": round(float(item.get("end", item["start"])), 2)
+            })
+    if not words:
+        for segment in payload.get("segments", []):
+            phrase = str(segment.get("text", "")).strip()
+            if phrase:
+                words.append({
+                    "word": phrase,
+                    "start": round(float(segment.get("start", 0)), 2),
+                    "end": round(float(segment.get("end", segment.get("start", 0))), 2)
+                })
+    log.info("Groq Whisper transcribed %d timestamped lyric tokens", len(words))
+    return words[:700]
+
+
+def groq_music_timing_plan(beats, records, hero_ply, last_ply, lyrics=None):
+    """Ask Groq to align chess events with measured beats and timestamped song lyrics."""
+    api_key = os.getenv("GROQ_API_KEY") or os.getenv("XAI_API_KEY")
     if not api_key or len(beats) < max(4, last_ply // 2):
         return None
-    model = os.getenv("XAI_MUSIC_MODEL", "grok-4.7")
+    model = os.getenv("GROQ_PLANNER_MODEL", "llama-3.3-70b-versatile")
     moves = [{
         "ply": r["ply"], "move": r["san"], "side": r["side"],
         "quality": r["classification"], "symbol": r["symbol"],
@@ -643,49 +694,41 @@ def grok_music_timing_plan(beats, records, hero_ply, last_ply):
         "is_hero": r["ply"] == hero_ply,
     } for r in records if r["ply"] <= last_ply]
     prompt = {
-        "task": "Map the listed chess moves to the supplied measured music beat events.",
+        "task": "Create a music-editing timeline that synchronizes chess moves with the song's actual beats and lyrics.",
         "constraints": [
             "Return one beat_index for every ply, in strictly increasing order.",
-            "Normal consecutive move starts should be at least 0.9 seconds apart.",
-            "The hero move has a long cinematic sequence; leave at least 4.2 seconds after its start before scheduling the next move.",
-            "A move should start on a beat; avoid uniform intervals when stronger or more meaningful beats are available.",
-            "Place the hero move on a strong musical accent, preferably one of the strongest suitable beats.",
-            "Use stronger beats for captures, checks, excellent moves and especially the hero.",
-            "Do not invent beat timestamps or chess moves.",
-            "Return JSON only: {\"moves\":[{\"ply\":1,\"beat_index\":0}]}."
+            "Normal consecutive move starts must be at least 0.9 seconds apart.",
+            "Leave at least 4.2 seconds after the hero move starts before the next move.",
+            "Choose beats close to meaningful lyric words or phrase starts when possible; use the lyric meaning and vocal emphasis to reinforce the chess event, but never invent lyrics.",
+            "Prefer strong musical accents for captures, checks and excellent moves. Put the hero move on one of the strongest suitable accents, ideally with a lyric phrase that reinforces the tactic or climax.",
+            "Do not force every move onto a lyric; prioritize beat alignment and natural visual pacing.",
+            "Do not invent timestamps, beats or chess moves.",
+            "Return JSON only: {\"moves\":[{\"ply\":1,\"beat_index\":0,\"lyric\":\"optional exact lyric phrase\"}]}"
         ],
         "hero_ply": hero_ply,
         "moves": moves,
-        "beats": [{"beat_index": i, **b} for i, b in enumerate(beats)]
+        "beats": [{"beat_index": i, **b} for i, b in enumerate(beats)],
+        "timestamped_lyrics": (lyrics or [])[:500]
     }
     try:
         response = requests.post(
-            "https://api.x.ai/v1/responses",
+            "https://api.groq.com/openai/v1/chat/completions",
             headers={"Authorization": "Bearer " + api_key, "Content-Type": "application/json"},
             json={
                 "model": model,
-                "input": [
-                    {"role": "system", "content": "You are a precise music-video timing editor. Follow the constraints exactly."},
+                "messages": [
+                    {"role": "system", "content": "You are a precise music-video timing editor. Return valid JSON only and follow every timing constraint."},
                     {"role": "user", "content": json.dumps(prompt, ensure_ascii=False)}
                 ],
                 "temperature": 0.1,
-                "max_output_tokens": 2500,
-                "store": False
+                "max_tokens": 3000,
+                "response_format": {"type": "json_object"}
             },
-            timeout=75
+            timeout=90
         )
         response.raise_for_status()
-        data = response.json()
-        chunks = []
-        for item in data.get("output", []):
-            for part in item.get("content", []):
-                if part.get("type") == "output_text":
-                    chunks.append(part.get("text", ""))
-        raw = "\n".join(chunks)
-        match = __import__("re").search(r"\{[\s\S]*\}", raw)
-        if not match:
-            raise ValueError("Grok returned no JSON timing plan")
-        planned = json.loads(match.group(0)).get("moves", [])
+        raw = response.json()["choices"][0]["message"]["content"]
+        planned = json.loads(raw).get("moves", [])
         beat_by_ply = {}
         for item in planned:
             ply, beat_index = item.get("ply"), item.get("beat_index")
@@ -693,29 +736,33 @@ def grok_music_timing_plan(beats, records, hero_ply, last_ply):
                 beat_by_ply[ply] = beat_index
         expected = list(range(1, last_ply + 1))
         if any(p not in beat_by_ply for p in expected):
-            raise ValueError("Grok timing plan is incomplete")
-        indices = [beat_by_ply[p] for p in expected]
+            raise ValueError("Groq timing plan is incomplete")
         times = [beats[beat_by_ply[p]]["time"] for p in expected]
         if any(b - a < (4.2 if expected[i] == hero_ply else 0.9)
                for i, (a, b) in enumerate(zip(times, times[1:]))):
-            raise ValueError("Grok timing plan does not leave enough animation time between moves")
+            raise ValueError("Groq timing plan does not leave enough animation time between moves")
         plan = {ply: beats[beat_by_ply[ply]]["time"] for ply in expected}
-        log.info("Grok mapped %d chess moves to detected beats using %s", len(plan), model)
+        log.info("Groq aligned %d chess moves with beat events and %d lyric tokens using %s",
+                 len(plan), len(lyrics or []), model)
         return plan
     except Exception as exc:
-        log.warning("Grok timing plan unavailable; using beat-based fallback: %s", exc)
+        log.warning("Groq timing plan unavailable; using beat-based fallback: %s", exc)
         return None
-
 
 def build_music_timing_plan(audio_path, game, moments, records):
     hero_ply = moments[0]["ply"]
     last_ply = min(len(list(game.mainline_moves())), hero_ply + 4)
     beats = detect_music_beats(audio_path)
+    try:
+        lyrics = transcribe_music_words(audio_path)
+    except Exception as exc:
+        log.warning("Groq lyric transcription unavailable; continuing with beat-only sync: %s", exc)
+        lyrics = []
     if len(beats) < last_ply:
         log.warning("Not enough detected beat events (%d) for %d moves; retaining natural animation timing",
                     len(beats), last_ply)
         return None
-    plan = grok_music_timing_plan(beats, records, hero_ply, last_ply)
+    plan = groq_music_timing_plan(beats, records, hero_ply, last_ply, lyrics=lyrics)
     if plan:
         return plan
     # Fallback: schedule each move on a real onset, leaving room for its animation.
