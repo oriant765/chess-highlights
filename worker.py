@@ -646,8 +646,10 @@ def grok_music_timing_plan(beats, records, hero_ply, last_ply):
         "task": "Map the listed chess moves to the supplied measured music beat events.",
         "constraints": [
             "Return one beat_index for every ply, in strictly increasing order.",
+            "Normal consecutive move starts should be at least 0.9 seconds apart.",
+            "The hero move has a long cinematic sequence; leave at least 4.2 seconds after its start before scheduling the next move.",
             "A move should start on a beat; avoid uniform intervals when stronger or more meaningful beats are available.",
-            "Place the hero move so its visual impact lands on the strongest suitable beat. The hero animation's impact begins about 1.7 seconds after its start, so schedule its start 1.7 seconds before that beat when possible.",
+            "Place the hero move on a strong musical accent, preferably one of the strongest suitable beats.",
             "Use stronger beats for captures, checks, excellent moves and especially the hero.",
             "Do not invent beat timestamps or chess moves.",
             "Return JSON only: {\"moves\":[{\"ply\":1,\"beat_index\":0}]}."
@@ -693,8 +695,10 @@ def grok_music_timing_plan(beats, records, hero_ply, last_ply):
         if any(p not in beat_by_ply for p in expected):
             raise ValueError("Grok timing plan is incomplete")
         indices = [beat_by_ply[p] for p in expected]
-        if any(b <= a for a, b in zip(indices, indices[1:])):
-            raise ValueError("Grok timing plan is not strictly increasing")
+        times = [beats[beat_by_ply[p]]["time"] for p in expected]
+        if any(b - a < (4.2 if expected[i] == hero_ply else 0.9)
+               for i, (a, b) in enumerate(zip(times, times[1:]))):
+            raise ValueError("Grok timing plan does not leave enough animation time between moves")
         plan = {ply: beats[beat_by_ply[ply]]["time"] for ply in expected}
         log.info("Grok mapped %d chess moves to detected beats using %s", len(plan), model)
         return plan
@@ -714,25 +718,26 @@ def build_music_timing_plan(audio_path, game, moments, records):
     plan = grok_music_timing_plan(beats, records, hero_ply, last_ply)
     if plan:
         return plan
-    # Fallback: spread moves over actual detected beats, with extra weight on strong accents.
+    # Fallback: schedule each move on a real onset, leaving room for its animation.
     chosen = []
-    cursor = -1
+    cursor_time = -0.5
+    cursor_index = -1
     for ply in range(1, last_ply + 1):
-        remaining = last_ply - ply
-        max_index = len(beats) - remaining - 1
+        gap = 4.2 if ply == hero_ply + 1 else 0.9
+        eligible = [i for i, beat in enumerate(beats)
+                    if i > cursor_index and beat["time"] >= cursor_time + gap]
+        if not eligible:
+            return None
         if ply == hero_ply:
-            target_time = beats[min(len(beats)-1, max(0, ply * 2 - 1))]["time"]
-            candidates = range(cursor + 1, max_index + 1)
-            index = max(candidates, key=lambda i: beats[i]["strength"] - abs(beats[i]["time"] - target_time) * 0.04)
+            target = cursor_time + 1.3
+            window = [i for i in eligible if beats[i]["time"] <= target + 5.0]
+            index = max(window or eligible, key=lambda i: beats[i]["strength"])
         else:
-            index = min(max_index, cursor + 2)
-            if index <= cursor:
-                index = cursor + 1
+            index = eligible[0]
         chosen.append((ply, index))
-        cursor = index
+        cursor_index = index
+        cursor_time = beats[index]["time"]
     return {ply: beats[index]["time"] for ply, index in chosen}
-
-
 
 def render_video(game, moments, records, workdir, job_id, timing_plan=None):
     moves = list(game.mainline_moves())
