@@ -22,6 +22,8 @@ export async function PATCH(
     const sql = neon(process.env.DATABASE_URL);
     await ensureAuthTables(sql);
     await sql`ALTER TABLE chess_highlights.jobs ADD COLUMN IF NOT EXISTS selected_ply integer`;
+    await sql`ALTER TABLE chess_highlights.jobs DROP CONSTRAINT IF EXISTS jobs_status_check`;
+    await sql`ALTER TABLE chess_highlights.jobs ADD CONSTRAINT jobs_status_check CHECK (status IN ('queued', 'processing', 'awaiting_selection', 'completed', 'failed'))`;
     const user = await getChessUser(sql, request.cookies.get(AUTH_COOKIE)?.value || "");
     if (!user) return NextResponse.json({ error: "Войди через GitHub." }, { status: 401 });
 
@@ -39,7 +41,7 @@ export async function PATCH(
           progress_message = 'Выбран главный ход. Готовим видео…',
           error_message = NULL, updated_at = now()
       WHERE id = ${id}::uuid AND user_id = ${user.id}::uuid
-        AND status = 'awaiting_selection'
+        AND status IN ('awaiting_selection', 'failed')
       RETURNING id`;
     if (!updated.length) {
       return NextResponse.json({ error: "Эта партия уже обрабатывается или ход уже выбран." }, { status: 409 });
