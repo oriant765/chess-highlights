@@ -1096,7 +1096,8 @@ def render_video(game, moments, records, workdir, job_id, timing_plan=None):
             save_frame(frame)
 
         # After every move, show the move's quality symbol. On the climax,
-        # identify only the queen involved in the tactic and the checked king.        if is_combo_payoff:
+        # identify only the queen involved in the tactic and the checked king.
+        if is_combo_payoff:
             # The combination's payoff gets its own impact: the queen is captured.
             payoff_frame = board_frame(after.fen(), move.uci(), ply, total, san, quality,
                                         1, 1, True, 1.0, threat_squares=None)
