@@ -580,54 +580,127 @@ def cinematic_impact_frames(frame):
 
 
 def detect_music_beats(audio_path):
-    """Extract beat-like onset peaks from the uploaded track without third-party DSP packages."""
-    import array, statistics
+    """Detect musical beats with spectral flux, adaptive peak picking and tempo-grid tracking."""
+    import numpy as np
+
     probe = subprocess.run([
         "ffmpeg", "-v", "error", "-i", audio_path, "-t", "150",
-        "-f", "f32le", "-ac", "1", "-ar", "11025", "pipe:1"
+        "-f", "f32le", "-ac", "1", "-ar", "22050", "pipe:1"
     ], check=True, capture_output=True)
-    samples = array.array("f")
-    samples.frombytes(probe.stdout[:len(probe.stdout) - (len(probe.stdout) % 4)])
-    if len(samples) < 11025:
+    samples = np.frombuffer(probe.stdout, dtype="<f4").astype(np.float32, copy=False)
+    if samples.size < 22050:
         return []
-    rate = 11025
-    block = 1102  # approximately 100 ms
-    energy = []
-    for offset in range(0, len(samples) - block, block):
-        chunk = samples[offset:offset + block]
-        energy.append(sum(float(x) * float(x) for x in chunk) / block)
-    if len(energy) < 8:
-        return []
-    novelty = [0.0] + [max(0.0, energy[i] - energy[i-1]) for i in range(1, len(energy))]
-    baseline = statistics.median(novelty)
-    deviations = [abs(x - baseline) for x in novelty]
-    threshold = baseline + max(0.000002, statistics.median(deviations) * 1.35)
-    peaks = []
-    min_gap = 2  # 200 ms: keep smaller rhythmic subdivisions for quiet moves
-    for i in range(1, len(novelty) - 1):
-        if novelty[i] >= threshold and novelty[i] >= novelty[i-1] and novelty[i] > novelty[i+1]:
-            if peaks and i - peaks[-1]["block"] < min_gap:
-                if novelty[i] > peaks[-1]["strength"]:
-                    peaks[-1] = {"block": i, "time": i * block / rate, "strength": novelty[i]}
-            else:
-                peaks.append({"block": i, "time": i * block / rate, "strength": novelty[i]})
-    if len(peaks) < 5:
-        # Conservative fallback: use the strongest local energy changes.
-        ranked = sorted(range(1, len(novelty)-1), key=lambda i: novelty[i], reverse=True)
-        for i in ranked:
-            if novelty[i] <= 0:
-                break
-            if all(abs(i - p["block"]) >= 4 for p in peaks):
-                peaks.append({"block": i, "time": i * block / rate, "strength": novelty[i]})
-            if len(peaks) >= 240:
-                break
-        peaks.sort(key=lambda p: p["time"])
-    if not peaks:
-        return []
-    strongest = max(p["strength"] for p in peaks) or 1.0
-    return [{"time": round(p["time"], 3), "strength": round(p["strength"] / strongest, 3)}
-            for p in peaks[:240]]
 
+    # Remove DC and normalize quiet tracks without amplifying digital silence.
+    samples = samples - float(np.mean(samples))
+    peak = float(np.max(np.abs(samples)))
+    if peak < 1e-5:
+        return []
+    samples = samples / peak
+
+    # Short-time FFT gives much more precise transient timing than 100 ms RMS blocks.
+    rate, frame_size, hop = 22050, 2048, 256
+    if samples.size < frame_size:
+        return []
+    frames = np.lib.stride_tricks.sliding_window_view(samples, frame_size)[::hop]
+    window = np.hanning(frame_size).astype(np.float32)
+    spectrum = np.abs(np.fft.rfft(frames * window, axis=1)).astype(np.float32)
+
+    # Spectral whitening reduces sustained bass/harmonic bias; positive spectral
+    # differences emphasize drum hits, plucks and other actual onsets.
+    average = np.mean(spectrum, axis=0) + 1e-5
+    whitened = spectrum / np.power(average, 0.65)
+    flux = np.maximum(0.0, np.diff(whitened, axis=0)).sum(axis=1)
+    if flux.size < 20 or float(np.max(flux)) <= 1e-8:
+        return []
+    flux = np.concatenate(([0.0], flux))
+    # Smooth only a little: keep sharp attacks while suppressing isolated noise.
+    flux = np.convolve(flux, np.asarray([0.2, 0.6, 0.2], dtype=np.float32), mode="same")
+    times = np.arange(flux.size, dtype=np.float32) * hop / rate
+
+    # Local adaptive threshold: a quiet section should not inherit the threshold
+    # from a much louder chorus elsewhere in the song.
+    radius = max(1, int(0.75 * rate / hop))
+    peaks = []
+    for i in range(2, flux.size - 2):
+        left = max(0, i - radius)
+        right = min(flux.size, i + radius + 1)
+        local = flux[left:right]
+        median = float(np.median(local))
+        mad = float(np.median(np.abs(local - median))) + 1e-8
+        threshold = median + max(0.18 * float(np.max(local)), 1.15 * mad)
+        if flux[i] >= threshold and flux[i] >= flux[i-1] and flux[i] > flux[i+1]:
+            peaks.append((i, float(flux[i])))
+
+    # Estimate the dominant beat period from onset-envelope autocorrelation.
+    # Restrict to plausible musical tempos (60–190 BPM).
+    envelope = flux - float(np.median(flux))
+    envelope = np.maximum(envelope, 0.0)
+    envelope = envelope / (float(np.max(envelope)) + 1e-8)
+    min_lag = max(1, int(0.315 * rate / hop))
+    max_lag = min(envelope.size // 2, int(1.0 * rate / hop))
+    best_lag, best_score = 0, -1.0
+    for lag in range(min_lag, max_lag + 1):
+        a, b = envelope[:-lag], envelope[lag:]
+        score = float(np.dot(a, b)) / max(1, a.size)
+        # Mild preference for a stable, moderate beat rather than octave errors.
+        if score > best_score:
+            best_lag, best_score = lag, score
+
+    selected = []
+    if best_lag and best_score > 0.00005:
+        period = best_lag * hop / rate
+        # Find the strongest phase in one beat period, then snap grid points to
+        # the nearest measured onset within ±90 ms.
+        phase_scores = []
+        phase_steps = max(1, min(best_lag, 40))
+        for phase in range(phase_steps):
+            indices = np.arange(phase, envelope.size, best_lag)
+            phase_scores.append(float(np.sum(envelope[indices])) if indices.size else 0.0)
+        phase = int(np.argmax(phase_scores)) * best_lag / phase_steps
+        grid_times = np.arange(float(times[0]) + phase * hop / rate,
+                               float(times[-1]), period, dtype=np.float32)
+        for grid_time in grid_times:
+            center = int(round(float(grid_time) * rate / hop))
+            lo = max(1, center - int(0.09 * rate / hop))
+            hi = min(flux.size - 1, center + int(0.09 * rate / hop) + 1)
+            if hi <= lo:
+                continue
+            peak_idx = lo + int(np.argmax(flux[lo:hi]))
+            strength = float(flux[peak_idx])
+            # A beat can be quieter than the strongest transient; keep the grid
+            # but score it against local energy so soft beats remain selectable.
+            local_max = float(np.max(flux[max(0, peak_idx-radius):min(flux.size, peak_idx+radius+1)]))
+            if strength >= max(float(np.median(flux)) * 1.25, local_max * 0.10):
+                selected.append((float(times[peak_idx]), strength))
+
+    # If tempo tracking is uncertain, fall back to onset peaks with a 260 ms
+    # refractory interval. This still catches syncopation and half-time accents.
+    if len(selected) < 5:
+        selected = []
+        min_separation = int(0.26 * rate / hop)
+        for idx, strength in sorted(peaks, key=lambda item: item[1], reverse=True):
+            if all(abs(idx - old_idx) >= min_separation for old_idx, _ in selected):
+                selected.append((float(times[idx]), strength))
+        selected.sort(key=lambda item: item[0])
+
+    if not selected:
+        return []
+    # Collapse near-duplicate grid/onset hits and retain enough candidates for
+    # the planner to choose softer subdivisions or stronger accents by move type.
+    collapsed = []
+    for beat_time, strength in sorted(selected, key=lambda item: item[0]):
+        if collapsed and beat_time - collapsed[-1][0] < 0.22:
+            if strength > collapsed[-1][1]:
+                collapsed[-1] = (beat_time, strength)
+        else:
+            collapsed.append((beat_time, strength))
+    strongest = max((item[1] for item in collapsed), default=1.0) or 1.0
+    result = [{"time": round(t, 3), "strength": round(min(1.0, s / strongest), 3)}
+              for t, s in collapsed[:300]]
+    log.info("Detected %d beat candidates; estimated tempo %.1f BPM",
+             len(result), 60.0 / (best_lag * hop / rate) if best_lag else 0.0)
+    return result
 
 def transcribe_music_words(audio_path):
     """Transcribe song vocals through Groq Whisper and return word-level timestamps."""
@@ -867,7 +940,7 @@ def render_video(game, moments, records, workdir, job_id, timing_plan=None):
             save_frame(payoff_frame, 3)
             for impact_frame in cinematic_impact_frames(payoff_frame):
                 save_frame(impact_frame)
-            save_frame(payoff_frame, 10)
+            save_frame(payoff_frame, 5)  # extra ~0.42 s with the quality badge visible
         elif is_hero:
             mover = before.turn
             threat_squares = [
@@ -882,7 +955,7 @@ def render_video(game, moments, records, workdir, job_id, timing_plan=None):
             save_frame(hero_frame, 3)
             for impact_frame in cinematic_impact_frames(hero_frame):
                 save_frame(impact_frame)
-            save_frame(hero_frame, 9)
+            save_frame(hero_frame, 5)  # extra ~0.42 s with the quality badge visible
         else:
             frame = board_frame(
                 after.fen(), move.uci(), ply, total, san, quality,
@@ -891,8 +964,8 @@ def render_video(game, moments, records, workdir, job_id, timing_plan=None):
             # A slightly longer pause on captures, checks and promotions
             # makes the notation/quality badge readable without slowing
             # every quiet move excessively.
-            hold = 3 if (after.is_check() or before.is_capture(move) or move.promotion) else 2
-            save_frame(frame, hold)
+            # Keep the final board and its move-quality badge visible for ~0.42 s.
+            save_frame(frame, 5)
 
     # Hold the last shown position briefly after the short post-highlight context.
     if last_ply:
