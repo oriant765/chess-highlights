@@ -347,7 +347,9 @@ def choose_moments(game, engine, player_color=chess.WHITE):
         selected = selected[:1]
 
     # A video has one climax, so only that exact move may carry the !! marker.
-    selected_ids = {id(x) for x in selected[:1]}    selected = [r for r in player_records if id(r) in selected_ids]    hero_id = id(selected[0]) if selected else None
+    selected_ids = {id(x) for x in selected[:1]}
+    selected = [r for r in player_records if id(r) in selected_ids]
+    hero_id = id(selected[0]) if selected else None
     for record in records:
         if id(record) == hero_id and (record.get("is_tactical_best") or record.get("is_brilliant")):
             record["is_brilliant"] = True
