@@ -472,11 +472,7 @@ def board_frame(fen, move_uci, ply, total, san, quality, episode, episode_total,
             draw.line((sx-size, sy, sx+size, sy), fill="#fff1a8", width=2)
             draw.line((sx, sy-size, sx, sy+size), fill="#fff1a8", width=2)
 
-    # Discreet top-left metadata; the chessboard remains the dominant image.
-    draw.rounded_rectangle((14, 14, 210, 54), radius=13, fill=(12, 18, 27, 205))
-    draw.text((27, 23), f"{ply}. {san}", font=font(18, True), fill="#ffffff")
-    draw.rounded_rectangle((530, 14, 706, 54), radius=13, fill=(12, 18, 27, 205))
-    draw.text((546, 24), f"{episode}/{episode_total}", font=font(16, True), fill="#dce5ef")
+    # No app chrome, labels, counters, or side panels: the board fills the square frame.
     return canvas.convert("RGB")
 
 
