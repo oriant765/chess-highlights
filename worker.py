@@ -753,7 +753,80 @@ def transcribe_music_words(audio_path):
     return words[:700]
 
 
-def groq_music_timing_plan(beats, records, hero_ply, last_ply, lyrics=None):
+
+def detect_music_highlights(audio_path, beats, lyrics=None):
+    """Rank short song sections by musical energy, beat accents and vocal activity."""
+    import numpy as np
+
+    probe = subprocess.run([
+        "ffmpeg", "-v", "error", "-i", audio_path, "-t", "150",
+        "-f", "f32le", "-ac", "1", "-ar", "11025", "pipe:1"
+    ], check=True, capture_output=True)
+    samples = np.frombuffer(probe.stdout, dtype="<f4")
+    if samples.size < 11025 * 5:
+        return []
+
+    # Five-second windows with a half-second stride capture drops, choruses
+    # and builds without overfitting to a single loud transient.
+    rate, window, hop = 11025, 5 * 11025, 5512
+    rms = []
+    for start in range(0, max(1, samples.size - window + 1), hop):
+        chunk = samples[start:start + window]
+        if chunk.size < window:
+            break
+        rms.append(float(np.sqrt(np.mean(chunk * chunk) + 1e-12)))
+    if not rms:
+        return []
+    rms = np.asarray(rms, dtype=np.float32)
+    energy_scale = float(np.percentile(rms, 90)) or 1.0
+    energy = np.clip(rms / energy_scale, 0.0, 1.5) / 1.5
+
+    lyrics = lyrics or []
+    candidates = []
+    for index, value in enumerate(energy):
+        start = index * hop / rate
+        end = start + 5.0
+        local_beats = [b for b in beats if start <= b["time"] < end]
+        strengths = [float(b.get("strength", 0.0)) for b in local_beats]
+        lyric_words = [
+            str(item.get("word", "")).strip()
+            for item in lyrics
+            if start <= float(item.get("start", -1)) < end
+            and str(item.get("word", "")).strip()
+        ]
+        beat_mean = float(np.mean(strengths)) if strengths else 0.0
+        beat_peak = max(strengths, default=0.0)
+        beat_density = min(1.0, len(local_beats) / 10.0)
+        vocal_density = min(1.0, len(lyric_words) / 18.0)
+        score = (
+            0.34 * float(value) +
+            0.28 * beat_mean +
+            0.18 * beat_peak +
+            0.10 * beat_density +
+            0.10 * vocal_density
+        )
+        candidates.append({
+            "start": round(start, 2),
+            "end": round(end, 2),
+            "score": round(score, 3),
+            "energy": round(float(value), 3),
+            "beat_mean": round(beat_mean, 3),
+            "beat_peak": round(beat_peak, 3),
+            "beat_count": len(local_beats),
+            "lyrics": " ".join(lyric_words)[:220]
+        })
+
+    chosen = []
+    for item in sorted(candidates, key=lambda x: x["score"], reverse=True):
+        if all(abs(item["start"] - other["start"]) >= 2.5 for other in chosen):
+            chosen.append(item)
+        if len(chosen) >= 12:
+            break
+    chosen.sort(key=lambda x: x["start"])
+    log.info("Ranked %d distinct musical highlight sections from energy, beats and vocals", len(chosen))
+    return chosen
+
+def groq_music_timing_plan(beats, records, hero_ply, last_ply, lyrics=None, music_sections=None):
     """Ask Groq to align chess events with measured beats and timestamped song lyrics."""
     api_key = os.getenv("GROQ_API_KEY") or os.getenv("XAI_API_KEY")
     if not api_key or len(beats) < max(4, last_ply // 2):
@@ -767,12 +840,14 @@ def groq_music_timing_plan(beats, records, hero_ply, last_ply, lyrics=None):
         "is_hero": r["ply"] == hero_ply,
     } for r in records if r["ply"] <= last_ply]
     prompt = {
-        "task": "Create a music-editing timeline that synchronizes chess moves with the song's actual beats and lyrics.",
+        "task": "Create a music-editing timeline that synchronizes chess moves with the song's strongest musical highlights, actual beats and lyrics.",
         "constraints": [
             "Return one beat_index for every ply, in strictly increasing order.",
             "Every move, including the hero move, must land on a nearby beat. Keep ordinary consecutive move starts between 0.95 and 1.65 seconds apart so the animation and 0.42-second badge hold finish before the next move; never create a dramatic empty pause before the hero.",
             "Do not add a special pause before the hero move: place it within 0.95–1.65 seconds after the previous move. Leave at least 4.7 seconds after the hero starts for its full animation, impact and badge hold.",
-            "Choose beats close to meaningful lyric words or phrase starts when possible; use the lyric meaning and vocal emphasis to reinforce the chess event, but never invent lyrics.",
+            "First inspect the ranked music_sections: they are five-second song windows scored from musical energy, beat accents and vocal activity. Prefer placing the hero move at the beginning of a top-ranked climax/drop/chorus section, on a strong measured beat; do not choose a section solely because it is loud if its lyrics or musical build do not fit.",
+            "Use timestamped lyric words and phrase starts as semantic cues: match a lyric about victory, power, danger, turning points or impact to the chess climax when the actual words support it. Never invent or paraphrase lyrics as if they were present.",
+            "For ordinary moves, use lighter rhythmic beats; for captures/checks use stronger accents; reserve the strongest suitable beat and vocal phrase for the hero move.",
             "Prefer strong musical accents for captures, checks and excellent moves. Put the hero move on one of the strongest suitable accents, ideally with a lyric phrase that reinforces the tactic or climax.",
             "Do not force every move onto a lyric; prioritize beat alignment and natural visual pacing.",
             "Do not invent timestamps, beats or chess moves.",
@@ -781,7 +856,8 @@ def groq_music_timing_plan(beats, records, hero_ply, last_ply, lyrics=None):
         "hero_ply": hero_ply,
         "moves": moves,
         "beats": [{"beat_index": i, **b} for i, b in enumerate(beats)],
-        "timestamped_lyrics": (lyrics or [])[:500]
+        "timestamped_lyrics": (lyrics or [])[:500],
+        "music_sections": (music_sections or [])[:12]
     }
     try:
         response = requests.post(
@@ -834,7 +910,8 @@ def build_music_timing_plan(audio_path, game, moments, records):
         log.warning("Not enough detected beat events (%d) for %d moves; retaining natural animation timing",
                     len(beats), last_ply)
         return None, 0.0
-    plan = groq_music_timing_plan(beats, records, hero_ply, last_ply, lyrics=lyrics)
+    music_sections = detect_music_highlights(audio_path, beats, lyrics)
+    plan = groq_music_timing_plan(beats, records, hero_ply, last_ply, lyrics=lyrics, music_sections=music_sections)
     if plan:
         # Trim the track to the first move's selected beat; keep all planned
         # move timestamps relative to this exact audio excerpt.
