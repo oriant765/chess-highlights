@@ -776,7 +776,7 @@ def build_music_timing_plan(audio_path, game, moments, records):
         eligible = [i for i, beat in enumerate(beats)
                     if i > cursor_index and beat["time"] >= cursor_time + gap]
         if not eligible:
-            return None
+            return None, 0.0
         if ply == hero_ply:
             target = cursor_time + 0.9
             window = [i for i in eligible if beats[i]["time"] <= target + 0.55]
