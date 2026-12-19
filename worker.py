@@ -1316,7 +1316,52 @@ def process(job):
              game.headers.get("White", "?"), game.headers.get("Black", "?"))
     with chess.engine.SimpleEngine.popen_uci(ENGINE_PATH) as engine:
         moments, records = choose_moments(game, engine, player_color)
-    update_job(job_id, progress=60, progress_message="Монтируем лучшие эпизоды партии")
+
+    selected_ply = job.get("selected_ply")
+    if selected_ply is None:
+        # First pass: expose all strong moves to the user before rendering.
+        candidates = [
+            record for record in records
+            if record["player_move"] and (
+                record["is_brilliant"] or record["loss"] <= 0.35 or
+                record["is_check"] or record["is_capture"] or record["is_best_move"]
+            )
+        ]
+        if not candidates:
+            candidates = sorted(
+                [record for record in records if record["player_move"]],
+                key=lambda record: (record["loss"], record["ply"])
+            )[:min(8, len(records))]
+        candidates.sort(key=lambda record: record["ply"])
+        if not candidates:
+            raise ValueError("Не удалось найти ходы для выбора главного момента.")
+        with db() as conn, conn.cursor() as cur:
+            cur.execute("DELETE FROM chess_highlights.highlights WHERE job_id=%s", (job_id,))
+            for move in candidates:
+                cur.execute(
+                    "INSERT INTO chess_highlights.highlights(job_id,ply,san,evaluation_before,evaluation_after,swing,label) VALUES (%s,%s,%s,%s,%s,%s,%s)",
+                    (job_id, move["ply"], move["san"], move["before"], move["after"],
+                     move["swing"], move["classification"])
+                )
+        update_job(
+            job_id, status="awaiting_selection", progress=100,
+            progress_message="Анализ завершён. Выбери главный ход в разделе «Лучшие ходы».",
+            error_message=None
+        )
+        log.info("Job %s analyzed: %d candidate moves are waiting for user selection",
+                 job_id, len(candidates))
+        return
+
+    hero = next(
+        (record for record in records
+         if record["ply"] == int(selected_ply) and record["player_move"]),
+        None
+    )
+    if hero is None:
+        raise ValueError("Выбранный ход больше не найден в анализе партии.")
+    moments = [hero]
+    update_job(job_id, progress=60, progress_message="Монтируем выбранный лучший ход")
+
     with tempfile.TemporaryDirectory() as workdir:
         music_data = job.get("music_base64")
         music_url = job.get("music_url")
@@ -1348,14 +1393,8 @@ def process(job):
         update_job(job_id, progress=80, progress_message="Загружаем готовое видео в хранилище")
         key = f"jobs/{job_id}/highlight.mp4"
         url = upload_video(video, key)
-    update_job(job_id, progress=90, progress_message="Сохраняем найденные лучшие моменты")
+    update_job(job_id, progress=90, progress_message="Сохраняем результат")
     with db() as conn, conn.cursor() as cur:
-        cur.execute("DELETE FROM chess_highlights.highlights WHERE job_id=%s", (job_id,))
-        for m in moments:
-            cur.execute(
-                "INSERT INTO chess_highlights.highlights(job_id,ply,san,evaluation_before,evaluation_after,swing,label) VALUES (%s,%s,%s,%s,%s,%s,%s)",
-                (job_id, m["ply"], m["san"], m["before"], m["after"], m["swing"], m["classification"])
-            )
         cur.execute(
             "UPDATE chess_highlights.jobs SET status='completed',progress=100,progress_message='Хайлайт готов',result_bucket_path=%s,result_url=%s,music_base64=NULL,music_url=NULL,completed_at=now(),updated_at=now() WHERE id=%s",
             (key, url, job_id)
