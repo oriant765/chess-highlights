@@ -12,8 +12,19 @@ export async function GET(request: NextRequest) {
     await sql`ALTER TABLE chess_highlights.jobs ADD COLUMN IF NOT EXISTS selected_ply integer`;
   await sql`ALTER TABLE chess_highlights.jobs DROP CONSTRAINT IF EXISTS jobs_status_check`;
   await sql`ALTER TABLE chess_highlights.jobs ADD CONSTRAINT jobs_status_check CHECK (status IN ('queued', 'processing', 'awaiting_selection', 'completed', 'failed'))`;
-    await sql`ALTER TABLE chess_highlights.jobs DROP CONSTRAINT IF EXISTS jobs_status_check`;
-    await sql`ALTER TABLE chess_highlights.jobs ADD CONSTRAINT jobs_status_check CHECK (status IN ('queued', 'processing', 'awaiting_selection', 'completed', 'failed'))`;
+    await sql`DO $
+      BEGIN
+        IF NOT EXISTS (
+          SELECT 1 FROM pg_constraint
+          WHERE conrelid = 'chess_highlights.jobs'::regclass
+            AND conname = 'jobs_status_check'
+            AND pg_get_constraintdef(oid) LIKE '%awaiting_selection%'
+        ) THEN
+          ALTER TABLE chess_highlights.jobs DROP CONSTRAINT IF EXISTS jobs_status_check;
+          ALTER TABLE chess_highlights.jobs ADD CONSTRAINT jobs_status_check
+            CHECK (status IN ('queued', 'processing', 'awaiting_selection', 'completed', 'failed'));
+        END IF;
+      END $`;
     const user = await getChessUser(sql, request.cookies.get(AUTH_COOKIE)?.value || "");
     if (!user) return NextResponse.json({ error: "Войди через GitHub." }, { status: 401 });
     const jobs = await sql`SELECT id, source_type, source_url, status, progress, progress_message, error_message, result_url, selected_ply, created_at, started_at, completed_at
