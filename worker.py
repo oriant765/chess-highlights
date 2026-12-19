@@ -340,17 +340,13 @@ def choose_moments(game, engine, player_color=chess.WHITE):
                 selected.append(item)
         selected = selected[:1]
 
-    # A video has one climax, so only that exact move may carry the !! marker.
+    # Keep every objectively verified brilliant move. ApiMira may choose a
+    # suggested hero for automatic workflows, but must not hide other brilliant moves.
     selected_ids = {id(x) for x in selected[:1]}
     selected = [r for r in player_records if id(r) in selected_ids]
-    hero_id = id(selected[0]) if selected else None
     for record in records:
-        if id(record) == hero_id and (record.get("is_tactical_best") or record.get("is_brilliant")):
-            record["is_brilliant"] = True
+        if record.get("is_brilliant"):
             record["classification"], record["symbol"], record["quality"] = "Блестящий", "!!", "brilliant"
-        elif record.get("is_brilliant") or record.get("quality") in ("brilliant", "best"):
-            record["is_brilliant"] = False
-            record["classification"], record["symbol"], record["quality"] = classify_move(record["loss"])
     log.info("Stockfish analysed %d plies; selected %d contextual player moments",
              len(records), len(selected))
     return selected, records
@@ -1320,21 +1316,15 @@ def process(job):
     selected_ply = job.get("selected_ply")
     if selected_ply is None:
         # First pass: expose all strong moves to the user before rendering.
+        # The selection list is intentionally strict: show only moves that
+        # Stockfish/PGN evidence identifies as genuinely brilliant.
         candidates = [
             record for record in records
-            if record["player_move"] and (
-                record["is_brilliant"] or record["loss"] <= 0.35 or
-                record["is_check"] or record["is_capture"] or record["is_best_move"]
-            )
+            if record["player_move"] and record.get("is_brilliant")
         ]
-        if not candidates:
-            candidates = sorted(
-                [record for record in records if record["player_move"]],
-                key=lambda record: (record["loss"], record["ply"])
-            )[:min(8, len(records))]
         candidates.sort(key=lambda record: record["ply"])
         if not candidates:
-            raise ValueError("Не удалось найти ходы для выбора главного момента.")
+            raise ValueError("В этой партии не найдено подтверждённых блестящих ходов. Попробуй другую партию.")
         with db() as conn, conn.cursor() as cur:
             cur.execute("DELETE FROM chess_highlights.highlights WHERE job_id=%s", (job_id,))
             for move in candidates:
