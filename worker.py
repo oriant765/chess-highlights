@@ -730,7 +730,7 @@ def add_music_track(video_path, audio_path, workdir):
         start = best_start / sample_rate
     output = os.path.join(workdir, "highlight_with_music.mp4")
     fade_out = max(0.0, video_duration - 1.2)
-    subprocess.run(["ffmpeg", "-y", "-ss", f"{start:.3f}", "-i", audio_path, "-i", video_path,
+    subprocess.run(["ffmpeg", "-y", "-stream_loop", "-1", "-ss", f"{start:.3f}", "-i", audio_path, "-i", video_path,
         "-map", "1:v:0", "-map", "0:a:0", "-t", f"{video_duration:.3f}",
         "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
         "-af", f"afade=t=in:st=0:d=0.8,afade=t=out:st={fade_out:.3f}:d=1.2",
