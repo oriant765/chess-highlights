@@ -584,8 +584,8 @@ def render_video(game, moments, records, workdir, job_id):
 
         # Faster lead-in; reserve the slower, more expressive animation for the climax.
         steps = 20 if is_hero else 8
-        if not is_hero:
-            # Show only the destination square before motion begins.
+        # Show only the destination square before motion begins for every move.
+        if True:
             target = move.to_square
             pre = Image.new("RGBA", (720, 720), (0, 0, 0, 0))
             pd = ImageDraw.Draw(pre)
